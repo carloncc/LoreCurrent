@@ -6,9 +6,12 @@ LoreCurrent is a Windows desktop writing studio for AI-assisted long-form fictio
 
 1. Enter a premise and choose the novel's writing language. A configured OpenAI-compatible model generates the brief and structured story bible before planning the whole-book timeline. The library includes an offline sample novel for exploring the workflow.
 2. Edit characters, locations, scenes, factions, world rules, items, relationships, and foreshadowing in the story bible. Link entries to one another and to the events and chapters that use them. Review AI-proposed entries before adding them.
-3. Move event cards on the timeline canvas and connect story routes or direct causes. The list view shows the same events in story-time order. Preview the effect of adopting an alternate route before confirming it.
-4. Arrange events into chapters in the order the reader encounters them. Generate drafts and review the manuscript against canon at each event's story time. Confirm evidence-backed canon changes individually.
-5. Save and restore manuscript versions. Export Markdown, UTF-8 text, or JSON with the story bible, timeline, and version history.
+3. Move event cards on the timeline canvas and connect story routes or direct causes. Jump to a phase or use the list view for story-time order. Preview alternate routes and AI-proposed phase events before applying them.
+4. Set the novel's length and chapter targets in Story Setup. Arrange chapters in reading order, draft from a chapter beat alone, or plan up to 24 chapters around a single milestone without adding timeline nodes.
+5. Generate drafts and review the manuscript against canon at each event's story time. Reviews are saved with the chapter revision. Confirm evidence-backed canon changes individually. Changes with missing evidence remain in history and stop affecting later events.
+6. Save and restore manuscript versions. Export Markdown, UTF-8 text, or JSON with the story bible, canvas and version history. Restore a JSON backup from the library as a separate novel.
+
+The Rain City sample works offline. Generate chapter 2 and run its local review to try approving a character's rank change.
 
 The interface supports Simplified Chinese and English. Each novel has a separate writing-language setting.
 

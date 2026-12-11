@@ -13,7 +13,7 @@
   const local = (zh, en) => interfaceLanguage() === "en" ? en : zh;
   const letterCount = (value, language = project()?.language) => {
     const text = String(value ?? "");
-    return language === "en" ? [...text.matchAll(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu)].length : text.replace(/\s/g, "").length;
+    return language === "en" ? [...text.matchAll(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu)].length : [...text.replace(/\s/g, "")].length;
   };
   const formatCount = (value) => value.toLocaleString(interfaceLanguage());
   const now = () => new Date().toISOString();
@@ -27,11 +27,12 @@
     { id: "ending", title: "终局 · 留下坐标" },
   ];
   const starterText = "雨落下之前，临港的钟楼还稳稳立在市政地图中央。\n\n闻遥是在第三遍核对基准点时发现错误的。两条平行街道之间理应只隔着一面防潮墙，墨线却在纸上分开，腾出三毫米宽的缝隙。她把尺子横过来，又量了一次。\n\n缝里有一条街。\n\n她合上地图，听见窗外第七声钟响。沿着窗台往下看，防潮墙的位置多了一排陌生的路灯。最远的一盏还没有亮，灯下站着一个提伞的人。";
+  const samplePromotion = "纪舟把新的铜牌推到闻遥面前，说：「从今晚起，你就是测绘局的高级地图师。」";
   const storage = native ? "lorecurrent-desktop-recovery-v1" : "lorecurrent-local-prototype-v1";
 
   function sampleProject(id = "rain-city-demo") {
     return {
-      id, title: "雨城残图", genre: "奇幻悬疑", demo: true,
+      id, title: "雨城残图", genre: "奇幻悬疑", demo: true, scenario: "rain-city",
       premise: "一座城市只在雨夜出现，而唯一见过它的人是一位地图师。",
       brief: "地图师闻遥试图证明雨夜之城的存在，却发现她每画下一条街，现实中就会消失一个路标。",
       setting: "故事发生在临港城。旧城沿雨线重叠于现世，干燥的白昼里，所有入口都藏在无名小巷。",
@@ -113,7 +114,6 @@
   let selectedChapter = "";
   let timelinePhase = "all";
   let timelineTrack = "all";
-  let review = null;
   let noticeTimer;
   let storageWarning = false;
   let saveTimer;
@@ -123,6 +123,7 @@
   let checkingReview = false;
   let splittingChapters = false;
   let chapterProposal = null;
+  let importOffer = null;
   let scheduledTask = null;
   let bibleKind = "character";
   let bibleSelected = "";
@@ -136,6 +137,9 @@
   let eventOpening = null;
   let edgeKind = "route";
   let canvasCleanup;
+  let canvasFocus = "";
+  let phaseOffer = null;
+  let phaseBusy = false;
   const viewports = new Map();
 
   const start = $("#start");
@@ -199,6 +203,9 @@
   const empty = (message) => `<p class="empty">${html(t(message))}</p>`;
   const getEvent = (p, id) => p.events.find((entry) => entry.id === id);
   const getChapter = (p, id) => p.chapters.find((entry) => entry.id === id);
+  const chapterWords = (p) => p.chapterWords || state.settings.words;
+  const lengthUnit = (p) => p.language === "en" ? local("词", "words") : local("字", "characters");
+  const countText = (count, unit) => formatCount(count) + (unit ? " " + unit : "");
   const phaseName = (p, id) => p.phases.find((entry) => entry.id === id)?.title ?? "未分阶段";
   const orderedEvents = (p) => [...p.events].sort((a, b) =>
     p.phases.findIndex((phase) => phase.id === a.phase) - p.phases.findIndex((phase) => phase.id === b.phase) || a.day - b.day);
@@ -286,7 +293,6 @@
     timelineTrack = "all";
     bibleSelected = "";
     bibleQuery = "";
-    review = null;
     persist();
     navigate(destination);
   }
@@ -355,7 +361,8 @@
 
   function library() {
     const sorted = [...state.projects].sort((a, b) => b.updated.localeCompare(a.updated));
-    return head("作品库", "从已有作品继续，或写下一段新灵感。", action("home", "新建作品", { style: "primary", symbol: "plus" }))
+    return head("作品库", "从已有作品继续，或写下一段新灵感。",
+      action("import-project", "导入作品") + action("home", "新建作品", { style: "primary", symbol: "plus" }))
       + `<section class="library-shelf" aria-label="最近编辑的作品">
         <div class="shelf-heading"><h2>最近编辑</h2><p class="hint">${sorted.length} 部作品</p></div>
         <div class="project-grid">${sorted.map((p, index) =>
@@ -377,7 +384,7 @@
     const notes = p.chapters.reduce((total, entry) => total + letterCount(entry.body), 0);
     const pending = p.queue.filter((row) => row.status === "queued" || row.status === "running").length;
     const finished = p.chapters.filter((chapter) => chapter.reviewed).length;
-    const metric = (title, count, symbol) => `<div class="metric"><dt>${icon(symbol)}${title}</dt><dd>${count}</dd></div>`;
+    const metric = (title, count, symbol) => `<div class="metric"><dt>${icon(symbol)}${t(title)}</dt><dd>${count}</dd></div>`;
     return head(p.title, "查看全书创作进度和下一步。", nav("timeline", "打开整书时间线", "primary", "arrow"), "作品总览")
       + `<div class="overview-grid">
         <section class="card overview-lead">
@@ -387,8 +394,17 @@
         <section class="card progress-card"><h2>创作进度</h2>
           <div class="progress-caption"><strong>${finished} / ${p.chapters.length} 章已审阅</strong></div>
           <progress value="${finished}" max="${p.chapters.length || 1}" aria-label="已审阅章节"></progress>
-          <dl class="metrics">${metric("主线事件", main, "timeline")}${metric("规划章节", p.chapters.length, "chapters")}${metric("正文字符", formatCount(notes), "editor")}${metric("运行中", pending, "queue")}</dl>
+          <dl class="metrics">${metric("主线事件", formatCount(main), "timeline")}${metric("规划章节", formatCount(p.chapters.length), "chapters")}${metric("正文字符", countText(notes, lengthUnit(p)), "editor")}${metric("运行中", formatCount(pending), "queue")}</dl>
         </section>
+        ${p.targetLength ? `<section class="card pad">
+          <h2>${t("篇幅规划")}</h2><dl class="metrics">
+            ${metric("全书目标", countText(p.targetLength, lengthUnit(p)), "book")}
+            ${metric("预计章节数", formatCount(Math.ceil(p.targetLength / chapterWords(p))), "chapters")}
+            ${metric("每章目标", countText(chapterWords(p), lengthUnit(p)), "editor")}
+            ${metric("篇幅进度", new Intl.NumberFormat(interfaceLanguage(), { style: "percent", maximumFractionDigits: 1 }).format(notes / p.targetLength), "overview")}
+          </dl>
+          <p class="hint">${t("预计章节数按目标篇幅计算，主线事件数由整书时间线决定。")}</p>
+        </section>` : ""}
         <section class="card"><div class="card-title"><h2>故事阶段</h2>${nav("timeline", "查看时间线", "compact")}</div><div class="status-list">
             ${p.phases.map((phase) => `<div class="item-line"><strong>${html(phase.title)}</strong><span class="hint">${p.events.filter((item) => item.phase === phase.id && item.track === "主线").length} 个主线事件</span></div>`).join("")}
           </div></section>
@@ -440,6 +456,10 @@
       <section class="setup-section"><header><h2>作品简报</h2><p class="hint">定下作品名称、题材和冲突。</p></header><div class="stack">
         <div class="field-row">${textField("title", "作品名", p.title, { required: true })}${textField("genre", "题材与基调", p.genre)}</div>
         ${textField("brief", "一句话简介与主要冲突", p.brief, { multiline: true, tall: true, required: true })}
+        <div class="field-row">
+          <label class="field"><span>${t("全书目标（选填）")} · ${lengthUnit(p)}</span><input name="targetLength" type="number" min="200" max="20000000" value="${html(p.targetLength)}"></label>
+          <label class="field"><span>${t("作品单章目标（选填）")} · ${lengthUnit(p)}</span><input name="chapterWords" type="number" min="200" max="20000" value="${html(p.chapterWords)}" placeholder="${state.settings.words}"></label>
+        </div>
       </div></section>
       <section class="setup-section"><header><h2>世界与角色</h2><p class="hint">明确影响剧情的规则和人物关系。</p></header><div class="stack">
         <div class="field-row">${textField("setting", "时空与地点", p.setting, { multiline: true })}
@@ -538,7 +558,7 @@
       <h3>${t("引用位置")}</h3>
       ${uses.entries.length || uses.events.length || usedChapters.length ? `<div class="bible-uses">${uses.entries.map(bibleLink).join("")}${uses.events.map((event) => referenceLink("open-event", event.id, event.title)).join("")}${usedChapters.map((chapter) => referenceLink("open-reference-chapter", chapter.id, chapter.title)).join("")}</div>` : empty("暂无引用。")}
       ${history.length ? `<h3>${t("正史变更记录")}</h3><div class="canon-history">${history.map((change) =>
-        `<article><strong>${fieldName(item.kind, change.field)}</strong> ${chip(t(active.has(change.eventId) ? "主线生效" : "分支记录"))}
+        `<article><strong>${fieldName(item.kind, change.field)}</strong> ${uiChip(!S.hasEvidence(p, change) ? "证据已变动" : active.has(change.eventId) ? "主线生效" : "分支记录")}
           <p>${html(change.before || "—")} → ${html(change.after)}</p><blockquote>${html(change.quote)}</blockquote>
           <small>${dateText(change.date)} · ${html(getChapter(p, change.chapterId)?.title)} · ${html(getEvent(p, change.eventId)?.title)}</small></article>`).join("")}</div>` : ""}`;
   }
@@ -570,6 +590,7 @@
 
   function timelineActions(mode) {
     return (globalThis.loreCurrentCanvas ? action("timeline-mode", mode === "list" ? "切换画布" : "切换列表", { id: mode === "list" ? "canvas" : "list" }) : "")
+      + action("propose-phase", "补充阶段事件", { disabled: phaseBusy })
       + action("new-event", "添加事件", { style: "primary", symbol: "plus" });
   }
 
@@ -583,6 +604,9 @@
             <div class="track-switch" role="group" aria-label="${t("连接类型")}">${[["route", "故事路线"], ["cause", "直接因果"]].map(([id, label]) =>
               `<button type="button" data-action="graph-kind" data-id="${id}" aria-pressed="${id === edgeKind}">${t(label)}</button>`).join("")}</div>
             <span class="hint">${t(edgeKind === "route" ? "实线为主线，虚线为候选。" : "紫色连线表示直接因果。")}</span>
+            <select class="tool compact" id="canvas-phase" aria-label="${t("定位阶段")}">
+              ${option("", t("定位阶段"), "") + p.phases.map((phase) => option(phase.id, phase.title)).join("")}
+            </select>
             ${action("manage-phases", "管理阶段", { style: "compact quiet" })}
           </div>
           <div id="story-canvas"></div>
@@ -598,6 +622,7 @@
     missing: "连接端点无效。", self: "事件不能连接到自身。", duplicate: "这条连接已存在。",
     cycle: "这条连接会形成循环。", backward: "连接不能逆着故事时间。", stale: "证据或设定已变动，请重新核对。",
     inactive: "此事件不在当前主线上。", invalid: "找不到可更新的设定字段。",
+    phase: "故事日序超出该阶段与相邻阶段的时间范围。", candidate: "从候选事件创建的后续事件应先保存为候选。",
   })[error] ?? "操作失败，请重试。";
 
   function mountStoryCanvas(p) {
@@ -619,8 +644,10 @@
       return { id: edge.id, source: edge.from, target: edge.to, type: "smoothstep", interactionWidth: 22,
         style: { stroke: color, strokeWidth: primary ? 2.8 : 2.1, strokeDasharray: edge.kind === "route" && !primary ? "6 5" : undefined } };
     });
+    const focus = canvasFocus;
+    canvasFocus = "";
     canvasCleanup = globalThis.loreCurrentCanvas($("#story-canvas", view), {
-      nodes, edges, kind: edgeKind, viewport: viewports.get(p.id),
+      nodes, edges, kind: edgeKind, viewport: viewports.get(p.id), focus,
       labels: { canvas: t("整书时间线"), fit: t("适应画布"), zoomIn: t("放大"), zoomOut: t("缩小") },
       onViewport: (viewport) => viewports.set(p.id, { ...viewport }),
       onPick: (key) => { selectedEvent = key; editingEvent = ""; render(); },
@@ -742,6 +769,7 @@
     <div class="event-reading-actions toolbar">
       ${action("edit-event", "编辑事件", { id: event.id, symbol: "editor" })}
       ${event.track === "候选" ? action("adopt-event", "预览这条路线", { id: event.id, style: "primary" }) : ""}
+      ${event.track === "主线" ? action("plan-milestone", "规划多章", { id: event.id }) : ""}
       ${action("connect-from", "添加连接", { id: event.id, style: "quiet" })}
     </div>`;
   }
@@ -781,6 +809,7 @@
     const main = orderedEvents(p).filter((event) => event.track === "主线" || chapter?.eventIds.includes(event.id));
     return head("章节编排", "按读者看到的顺序安排章节，并从整书时间线引用事件。",
       action("split-chapters", splittingChapters ? "拆章中…" : "自动拆章", { disabled: splittingChapters })
+      + action("plan-milestone", "规划多章", { disabled: splittingChapters })
       + action("batch-draft", "生成未写章节")
       + action("new-chapter", "新增章节", { style: "primary", symbol: "plus" }))
       + `<div class="chapters-layout">
@@ -796,6 +825,8 @@
           <section class="chapter-sequence" aria-label="章节详情">
             <div class="card-title"><h2>章节详情</h2>${uiChip(`${chapter.eventIds.length} 个事件引用`)}${chapter.stale ? uiChip("待复核", "candidate") : ""}</div>
             <div class="chapter-name-field">${textField("title", "章节标题", chapter.title, { required: true })}</div>
+            <div class="chapter-name-field">${textField("beat", "章纲", chapter.beat, { multiline: true })}
+              <p class="hint">${t("章纲可单独用于生成，也可以限定本章在某个里程碑中讲述的部分。")}</p></div>
             <div class="chapter-order">
               <h3>章内叙述顺序</h3>
               <div class="status-list reference-order">${chapter.eventIds.map((id, index) => {
@@ -825,7 +856,7 @@
       <div class="status-list">
         ${[...p.queue].reverse().map((job) => {
           const chapter = getChapter(p, job.chapterId);
-          return `<div class="item-line job-line"><span class="job-symbol" aria-hidden="true">${icon("queue")}</span><div class="job-details"><strong>${html(chapter?.title || job.chapterTitle)}</strong><small>初稿 · ${dateText(job.date)}</small>${job.error ? `<small>${html(job.error)}</small>` : ""}</div><div class="toolbar">
+          return `<div class="item-line job-line"><span class="job-symbol" aria-hidden="true">${icon("queue")}</span><div class="job-details"><strong>${html(chapter?.title || job.chapterTitle)}</strong><small>初稿 · ${dateText(job.date)}</small>${job.error ? `<small>${html(t(job.error))}</small>` : ""}</div><div class="toolbar">
             ${uiChip(statusLabel[job.status], job.status)}
             ${job.status === "done" ? action("task-result", "查看生成稿", { id: job.id, style: "compact" })
               : ["stopped", "failed"].includes(job.status) ? action("retry-job", "重新排队", { id: job.id, style: "compact" })
@@ -834,7 +865,7 @@
         }).join("") || `<div class="queue-empty"><h3>暂时没有生成任务</h3><p class="hint">选定章节和引用事件后，即可生成初稿。</p>${nav("chapters", "前往章节编排", "primary", "arrow")}</div>`}
       </div></section><aside class="card pad stack generation-context">
         <div><h2>生成依据</h2><p class="hint">使用该章引用的事件与当前设定。已有正文时，生成稿留在对应任务中。</p></div>
-        <dl><dt>每章目标</dt><dd>${formatCount(state.settings.words)} 字</dd><dt>写作偏好</dt><dd>${html(state.settings.tone)}</dd></dl>
+        <dl><dt>每章目标</dt><dd>${countText(chapterWords(p), lengthUnit(p))}</dd><dt>写作偏好</dt><dd>${html(state.settings.tone)}</dd></dl>
         <div>${nav("settings", "调整默认值", "compact", "settings")}</div>
       </aside></div>`;
   }
@@ -863,11 +894,13 @@
   }
 
   function reviewPanel(p, chapter) {
-    const report = review?.chapterId === chapter.id ? review.items : [];
+    const report = S.currentReview(chapter);
     return `<aside class="card pad stack review-panel" aria-label="正文审阅">
           <h2>审阅</h2>
           <div class="toolbar">${action("run-review", checkingReview ? "核对中…" : "核对正文", { id: chapter.id, style: "compact primary", disabled: checkingReview })}${chapter.reviewed ? chip(t("已审阅"), "done") : chapter.stale ? chip(t("待复核"), "candidate") : ""}</div>
-          ${report.length ? `<ul class="review-list">${report.map(({ label, tone }) => `<li data-level="${html(tone)}">${html(label)}</li>`).join("")}</ul>` : '<p class="hint">核对正文是否覆盖所引用事件，并检查写作一致性。</p>'}
+          ${report ? `<p class="hint">${t(report.source === "local" ? "本地核对" : "AI 核对")} · ${dateText(report.date)}</p>
+            <ul class="review-list">${report.items.map(({ label, tone }) => `<li data-level="${html(tone)}">${html(report.source === "local" ? t(label) : label)}</li>`).join("")}</ul>`
+            : `<p class="hint">${t(chapter.reviewReport ? "正文或设定已变动，请重新核对。" : "核对正文是否覆盖所引用事件，并检查写作一致性。")}</p>`}
           <h3>章节引用</h3>
           ${chapter.eventIds.map((id) => getEvent(p, id)).filter(Boolean).map((event) => `<p class="hint">${dayText(event.day)}　${html(event.title)}</p>`).join("") || '<p class="hint">本章尚未引用时间线事件。</p>'}
           ${canonProposals(p, chapter)}
@@ -890,7 +923,8 @@
   }
 
   function versions(p) {
-    return head("版本与导出", "保存过的正文可逐版查看。导出按当前章节阅读顺序排列。", nav("editor", "返回正文", "", "editor"))
+    return head("版本与导出", "保存过的正文可逐版查看。导出按当前章节阅读顺序排列。",
+      action("import-project", "导入作品") + nav("editor", "返回正文", "", "editor"))
       + `<div class="archive-layout stack">
         <section class="card export-card">
           <div class="card-title"><h2>导出作品</h2></div>
@@ -937,7 +971,7 @@
 
   function unassignedEvents(p) {
     const used = new Set(p.chapters.filter((entry) => !entry.provisional).flatMap((entry) => entry.eventIds));
-    return orderedEvents(p).filter((event) => event.track === "主线" && !used.has(event.id));
+    return S.mainPath(p).map((key) => getEvent(p, key)).filter((event) => !used.has(event.id));
   }
 
   async function offerChapters(p) {
@@ -954,14 +988,14 @@
       const parts = localDraft(p)
         ? events.flatMap((event, index) => !events[index + 1] || event.phase !== events[index + 1].phase || (index + 1) % 3 === 0
           ? [{ title: event.title, endAfter: event.id }] : [])
-        : await native.invoke("propose_chapters", { brief: p.brief, events, words: state.settings.words, language: p.language });
+        : await native.invoke("propose_chapters", { brief: p.brief, events, words: chapterWords(p), language: p.language });
       if (p.id !== project().id || route !== "chapters") return;
       const eventIds = events.map((event) => event.id);
       let cursor = 0;
       const planned = parts.map((part) => {
         const boundary = eventIds.indexOf(part.endAfter, cursor) + 1;
         if (boundary <= cursor) throw new Error("拆章结果的事件顺序无效。");
-        const chapter = { id: uid(), title: part.title, eventIds: eventIds.slice(cursor, boundary), body: "", reviewed: false };
+        const chapter = { id: uid(), title: part.title, beat: part.beat ?? "", eventIds: eventIds.slice(cursor, boundary), body: "", reviewed: false, revision: 0 };
         cursor = boundary;
         return chapter;
       });
@@ -980,6 +1014,80 @@
     }
   }
 
+  function editMilestone(p, current) {
+    if (splittingChapters) return;
+    const path = S.mainPath(p).map((key) => getEvent(p, key));
+    if (!path.length) return notify("请先在整书时间线上添加主线事件。");
+    showDialog("围绕里程碑规划多章", `<form class="stack" data-form="milestone-plan">
+      ${selectField("event", "主线里程碑", path.map((item) => option(item.id, item.title, current)).join(""))}
+      <label class="field"><span>${t("规划章数")}</span><input name="count" type="number" min="2" max="24" value="3" required></label>
+      ${textField("direction", "章纲方向（选填）", "", { multiline: true })}
+      <p class="hint">${t("多章共用一个事件引用，每章都有自己的章纲。")}</p>
+      <div class="toolbar">${submit("生成章节草案")}</div>
+    </form>`);
+  }
+
+  function milestoneContext(p, item, direction) {
+    return {
+      title: p.title, brief: p.brief, language: p.language, words: chapterWords(p), direction,
+      event: { title: item.title, day: item.day, summary: item.summary, canon: S.contextAt(p, item.id) },
+      relatedChapters: p.chapters.filter((chapter) => chapter.eventIds.includes(item.id)).slice(-12)
+        .map((chapter) => ({ title: chapter.title, beat: chapter.beat })),
+    };
+  }
+
+  function offlineMilestone(p, item, count, direction) {
+    const english = p.language === "en";
+    return Array.from({ length: count }, (_, index) => {
+      const last = index === count - 1;
+      const title = english ? [item.title, String(index + 1)].join(" · ") : `${item.title} · 第 ${index + 1} 节`;
+      const beat = english
+        ? last ? `Dramatize the outcome and its immediate consequences. ${item.summary}` : index === 0
+          ? "Introduce the viewpoint character’s immediate goal and the first obstacle." : "Give the viewpoint character a new obstacle and a choice with a cost."
+        : last ? `写出事件的结果和随之发生的变化。${item.summary}` : index === 0
+          ? "用场景交代视角人物的眼前目标，并让第一次阻碍出现。" : "增加一个具体阻碍，让视角人物做出有代价的选择。";
+      return { title, beat: [beat, direction].filter(Boolean).join("\n") };
+    });
+  }
+
+  async function offerMilestone(p, key, count, direction, form) {
+    if (splittingChapters) return;
+    const item = getEvent(p, key);
+    if (item?.track !== "主线" || !Number.isInteger(count) || count < 2 || count > 24) {
+      return notify("每个里程碑可一次规划 2 至 24 章。");
+    }
+    if (!localDraft(p) && !modelConfigured) {
+      void openModelSettings();
+      return;
+    }
+    splittingChapters = true;
+    form.querySelector('[type="submit"]').disabled = true;
+    form.setAttribute("aria-busy", "true");
+    const context = milestoneContext(p, item, direction);
+    try {
+      const raw = localDraft(p) ? offlineMilestone(p, item, count, direction)
+        : await native.invoke("expand_milestone", { context, count });
+      if (project() !== p || !dialog.open || !form.isConnected) return;
+      const planned = S.milestoneChapters(item.id, raw, count);
+      chapterProposal = { projectId: p.id, sourceEvent: item.id, direction, context: JSON.stringify(context), chapters: planned };
+      const last = p.chapters.findLast((chapter) => chapter.eventIds.includes(item.id));
+      showDialog("章节草案", `<form class="stack" data-form="milestone-adopt">
+        <p>${html(item.title)}</p>
+        <ol class="chapter-preview">${planned.map((part) => `<li><strong>${html(part.title)}</strong><p class="hint">${html(part.beat)}</p></li>`).join("")}</ol>
+        ${selectField("after", "插入位置", option("", t("目录末尾"), last?.id ?? "") +
+          p.chapters.map((chapter) => option(chapter.id, chapter.title, last?.id)).join(""))}
+        <div class="toolbar">${submit("应用章节草案")}</div>
+      </form>`);
+    } catch (error) {
+      notify(displayError(error));
+    } finally {
+      splittingChapters = false;
+      form.removeAttribute("aria-busy");
+      form.querySelector('[type="submit"]').disabled = false;
+      if (route === "chapters" && !dialog.open) render();
+    }
+  }
+
   function openDraft(title, body, confirm = "") {
     const preview = `<section><h3>正文</h3><p>${html(body || "此版本没有正文。")}</p></section>${confirm}`;
     showDialog(title, preview);
@@ -991,7 +1099,7 @@
     if (!batch.length) {
       if (chapters.some((chapter) => chapter.eventIds.length && !writableChapter(p, chapter))) return notify("请先调整章节中的非主线事件。");
       if (chapters.some((chapter) => waiting.has(chapter.id))) navigate("queue");
-      return notify("请选有事件引用且尚未排队的章节。");
+      return notify("请选择已写章纲或关联主线事件、且尚未排队的章节。");
     }
     if (!localDraft(p) && !modelConfigured) {
       notify("请在模型设置中配置 AI 服务后再生成。");
@@ -1009,14 +1117,17 @@
 
   function buildDraft(p, chapter) {
     const first = chapter.eventIds.map((id) => getEvent(p, id)).filter(Boolean);
-    if (p.title === "雨城残图" && first[0]?.id === "e3") {
-      return "阿檐撑伞等在木桥边，雨线切开了灯光。\n\n「你把桥画得太直了。」他指着闻遥手中的图，「等到雨停，它会照你画的样子回去。」\n\n闻遥本能地要反驳，却看见刻在桥墩上的渡口号悄然湮去。她把新坐标收在掌心，第一次认真想过：如果图是对的，消失的又是什么？";
+    if (!chapter.beat?.trim() && isRainCity(p) && p.language === "zh-CN" && first[0]?.id === "e3") {
+      const scene = "阿檐撑伞等在木桥边，雨线切开了灯光。\n\n「你把桥画得太直了。」他指着闻遥手中的图，「等到雨停，它会照你画的样子回去。」\n\n闻遥本能地要反驳，却看见刻在桥墩上的渡口号悄然湮去。她把新坐标收在掌心，第一次认真想过：如果图是对的，消失的又是什么？";
+      return first.some((event) => event.id === "e4") ? `${scene}\n\n旧渡口没了，方才靠岸的船被孤零零地留在雨里。\n\n${samplePromotion}` : scene;
     }
-    return [p.brief, ...first.map((entry) => entry.summary || entry.title)].join("\n\n");
+    return [chapter.beat || p.brief, ...(chapter.milestonePart && chapter.milestonePart.index < chapter.milestonePart.total
+      ? [] : first.map((entry) => entry.summary || entry.title))].filter(Boolean).join("\n\n");
   }
 
+  const isRainCity = (p) => p.scenario === "rain-city" || p.id === "rain-city-demo";
   const localDraft = (p) => !native || p.demo || (p.offline && !modelConfigured);
-  const writableChapter = (p, chapter) => chapter.eventIds.length > 0 && chapter.eventIds.every((key) => getEvent(p, key)?.track === "主线");
+  const writableChapter = (p, chapter) => S.chapterReadiness(p, chapter) === "ready";
 
   function chapterContext(p, chapter, includeBody = false) {
     const index = p.chapters.indexOf(chapter);
@@ -1025,14 +1136,45 @@
       title: entry.title,
       ending: entry.body.slice(entry === p.chapters[index - 1] ? -3500 : -520),
     }));
+    const events = pickEvents(chapter);
+    const continuity = events.length ? null : p.chapters.slice(0, index).flatMap(pickEvents).findLast((event) => event.track === "主线");
+    const continuityCanon = events.length ? [] : continuity
+      ? S.contextAt(p, continuity.id, chapter.id, undefined, true)
+      : S.contextAt(p, undefined, chapter.id);
     return {
       book: p.title, genre: p.genre, brief: p.brief, setting: p.setting, rules: p.rules, roles: p.roles,
-      chapter: { number: index + 1, title: chapter.title },
-      language: p.language, words: state.settings.words, tone: state.settings.tone, setupRevision: p.setupRevision,
-      events: pickEvents(chapter).map((event) => ({ ...event, canon: S.contextAt(p, event.id, chapter.id) })), previous,
+      chapter: { number: index + 1, title: chapter.title, beat: chapter.beat ?? "", milestonePart: chapter.milestonePart },
+      language: p.language, words: chapterWords(p), tone: state.settings.tone, setupRevision: p.setupRevision,
+      events: events.map((event) => ({ ...event, canon: S.contextAt(p, event.id, chapter.id) })), previous, continuityCanon,
       nextEvents: pickEvents(p.chapters[index + 1]).map((event) => event.summary),
       ...(includeBody ? { body: chapter.body, reviewLanguage: interfaceLanguage(), revision: chapter.revision } : {}),
     };
+  }
+
+  async function contextFingerprint(serialized) {
+    const crypto = globalThis.crypto?.subtle;
+    if (!crypto) return serialized;
+    const digest = await crypto.digest("SHA-256", new TextEncoder().encode(serialized));
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function adoptGeneratedDraft(p, task, chapter) {
+    if (!writableChapter(p, chapter)) return notify("该生成稿对应旧的章节或设定，请重新生成。");
+    const revision = chapter.revision;
+    const context = JSON.stringify(chapterContext(p, chapter));
+    if ((task.contextFingerprint && task.contextFingerprint !== await contextFingerprint(context)) ||
+        (task.context && JSON.stringify(task.context) !== context) ||
+        chapter.revision !== revision || JSON.stringify(chapterContext(p, chapter)) !== context) {
+      return notify("该生成稿对应旧的章节或设定，请重新生成。");
+    }
+    if (project() !== p || !dialog.open) return;
+    snapshot(p, chapter, "采用生成稿前备份");
+    S.replaceBody(p, chapter, task.output);
+    snapshot(p, chapter, "采用生成稿");
+    selectedChapter = chapter.id;
+    dialog.close();
+    persist(p);
+    navigate("editor");
   }
 
   async function runQueue() {
@@ -1048,28 +1190,32 @@
     const chapter = getChapter(owner, job.chapterId);
     try {
       if (!chapter) throw new Error("找不到关联章节。");
-      if (!writableChapter(owner, chapter)) throw new Error("章节没有可写作的主线事件引用。");
+      if (!writableChapter(owner, chapter)) throw new Error(S.chapterReadiness(owner, chapter) === "inactive"
+        ? "请先调整章节中的非主线事件。" : "请先写章纲或关联主线事件。");
       const context = chapterContext(owner, chapter);
+      const serialized = JSON.stringify(context);
       const output = localDraft(owner)
         ? await new Promise((resolve) => setTimeout(() => resolve(buildDraft(owner, chapter)), 700))
         : await native.invoke("generate_manuscript", { requestId, context });
       if (scheduledTask?.requestId !== requestId || job.status !== "running") return;
-      if (!writableChapter(owner, chapter) || JSON.stringify(chapterContext(owner, chapter)) !== JSON.stringify(context)) {
+      const fingerprint = await contextFingerprint(serialized);
+      if (scheduledTask?.requestId !== requestId || job.status !== "running") return;
+      if (!writableChapter(owner, chapter) || JSON.stringify(chapterContext(owner, chapter)) !== serialized) {
         throw new Error("生成期间章节或设定已变更，请重新生成。");
       }
       job.output = output;
-      job.context = context;
+      job.contextFingerprint = fingerprint;
+      delete job.context;
       job.status = "done";
-      if (!chapter.body.trim() && JSON.stringify(chapterContext(owner, chapter)) === JSON.stringify(context)) {
-        chapter.body = output;
-        S.invalidate(chapter);
+      if (!chapter.body.trim()) {
+        S.replaceBody(owner, chapter, output);
         chapter.stale = false;
         snapshot(owner, chapter, "生成初稿");
       }
     } catch (error) {
       if (scheduledTask?.requestId !== requestId || job.status !== "running") return;
       job.status = "failed";
-      job.error = displayError(error);
+      job.error = errorMessage(error);
     } finally {
       if (scheduledTask?.requestId !== requestId) return;
       scheduledTask = null;
@@ -1094,7 +1240,13 @@
         items.push({ label: match ? `「${event.title}」在正文中有词语线索。` : `请人工核对「${event.title}」是否已落实。`, tone: match ? "ok" : "note" });
       }
     }
-    review = { chapterId: chapter.id, items };
+    const changes = [];
+    if (isRainCity(p) && chapter.eventIds.includes("e4") && body.includes(samplePromotion)) {
+      const item = S.contextAt(p, "e4", chapter.id).find((entry) => entry.kind === "character" && entry.name === "闻遥");
+      if (item) changes.push({ entryId: item.id, eventId: "e4", field: "rank", before: item.fields.rank ?? "",
+        after: "高级地图师", quote: samplePromotion });
+    }
+    S.saveReview(p, chapter, items, changes, now(), "local");
   }
 
   const errorMessage = (error) => typeof error === "string" ? error : error?.message || "操作失败，请重试。";
@@ -1102,9 +1254,11 @@
 
   async function checkManuscript(p, chapter) {
     if (checkingReview) return;
-    if (!writableChapter(p, chapter)) return notify("请先调整章节中的非主线事件。");
+    if (!writableChapter(p, chapter)) return notify(S.chapterReadiness(p, chapter) === "inactive"
+      ? "请先调整章节中的非主线事件。" : "请先写章纲或关联主线事件。");
     if (localDraft(p) || !chapter.body.trim()) {
       inspect(p, chapter);
+      persist(p);
       render();
       return;
     }
@@ -1114,11 +1268,9 @@
     try {
       const { items, changes } = await native.invoke("review_manuscript", { context });
       if (JSON.stringify(chapterContext(p, chapter, true)) === JSON.stringify(context)) {
-        const proposals = S.proposalsFromReview(p, chapter, changes);
-        p.bible.proposals = p.bible.proposals.filter((item) => item.chapterId !== chapter.id).concat(proposals);
+        S.saveReview(p, chapter, items, changes, now(), "model");
         persist(p);
         if (p.id === project().id && chapter.id === selectedChapter) {
-          review = { chapterId: chapter.id, items };
           notify("正文核对结果已更新。");
         }
       }
@@ -1142,7 +1294,7 @@
       return `${format === "md" ? "## " : ""}${heading}\n\n${chapter.body}`;
     });
     const title = format === "md" ? "# " + p.title : p.title;
-    const content = format === "json" ? JSON.stringify(p, null, 2) : [title, ...chunks].join("\n\n");
+    const content = format === "json" ? JSON.stringify({ ...p, archiveVersion: 1 }, null, 2) : [title, ...chunks].join("\n\n");
     if (native) {
       try {
         const path = await native.invoke("export_workbench", { title: p.title, format, content, language: interfaceLanguage() });
@@ -1163,6 +1315,37 @@
     notify("作品文件已导出。");
   }
 
+  function chooseArchive() {
+    importOffer = null;
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = ".json,application/json";
+    picker.hidden = true;
+    document.body.append(picker);
+    picker.addEventListener("cancel", () => picker.remove(), { once: true });
+    picker.addEventListener("change", async () => {
+      const file = picker.files[0];
+      picker.remove();
+      if (!file) return;
+      if (file.size > 100_000_000) return notify("作品备份超过 100 MB。");
+      try {
+        importOffer = S.readArchive(await file.text(), uid());
+        showDialog("恢复作品备份", `<div class="stack">
+          <p><strong>${html(importOffer.title)}</strong></p>
+          <p class="hint">${local(
+            `${formatCount(importOffer.phases.length)} 个阶段 · ${formatCount(importOffer.events.length)} 个事件 · ${formatCount(importOffer.chapters.length)} 章`,
+            `${formatCount(importOffer.phases.length)} phases · ${formatCount(importOffer.events.length)} events · ${formatCount(importOffer.chapters.length)} chapters`,
+          )}</p>
+          <p>${t("备份会恢复为独立作品，原作品仍在作品库。")}</p>
+          <div class="toolbar">${action("confirm-import", "恢复为新作品", { style: "primary" })}</div>
+        </div>`);
+      } catch (error) {
+        notify(displayError(error));
+      }
+    }, { once: true });
+    picker.click();
+  }
+
   function reorder(items, index, offset) {
     const target = index + offset;
     if (index < 0 || target < 0 || target >= items.length) return false;
@@ -1181,11 +1364,17 @@
     const checked = data.getAll("events").filter((id) => getEvent(p, id));
     const ordered = chapter.eventIds.filter((id) => checked.includes(id));
     ordered.push(...checked.filter((id) => !ordered.includes(id)));
-    const changed = title !== chapter.title || String(ordered) !== String(chapter.eventIds);
+    const beat = String(data.get("beat") ?? "").trim();
+    const prior = { body: chapter.body, eventIds: chapter.eventIds };
+    const referencesChanged = String(ordered) !== String(prior.eventIds);
+    const changed = title !== chapter.title || beat !== (chapter.beat ?? "") || referencesChanged;
     chapter.title = title;
+    chapter.beat = beat;
     chapter.eventIds = ordered;
+    if (referencesChanged) delete chapter.milestonePart;
     if (changed) {
       S.invalidate(chapter);
+      if (referencesChanged) S.revalidateEvidence(p, chapter, prior);
       delete chapter.provisional;
     }
     return true;
@@ -1228,7 +1417,6 @@
       if (testing) note.textContent = "连接成功。";
       else {
         modelConfigured = true;
-        offlineStart.hidden = true;
         if (route === "home") status.textContent = "";
         form.reset();
         dialog.close();
@@ -1320,7 +1508,6 @@
       state.projects.push(draft);
       if (route === "home") {
         idea.value = "";
-        offlineStart.hidden = true;
         status.textContent = "";
         openProject(draft.id, "setup");
       } else {
@@ -1331,7 +1518,7 @@
     } catch (error) {
       status.textContent = displayError(error);
       if (route !== "home") notify(displayError(error));
-      offlineStart.hidden = !native;
+      offlineStart.hidden = false;
     } finally {
       generate.disabled = false;
       offlineStart.disabled = false;
@@ -1370,12 +1557,65 @@
   }
 
   function phaseFits(p, phase, day, excluded) {
-    const index = p.phases.findIndex((entry) => entry.id === phase);
-    return p.events.every((event) => {
-      if (event.id === excluded || event.phase === phase) return true;
-      const eventIndex = p.phases.findIndex((entry) => entry.id === event.phase);
-      return eventIndex < index ? event.day <= day : event.day >= day;
-    });
+    const window = S.phaseWindow(p, phase, excluded);
+    return window && day >= window.lower && day <= window.upper;
+  }
+
+  function phaseContext(p, phase, direction) {
+    const items = orderedEvents(p);
+    const window = S.phaseWindow(p, phase.id);
+    const references = items.filter((item) => item.phase === phase.id);
+    const linked = new Set(references.flatMap((item) => item.bibleRefs));
+    const withRules = p.bible.entries.filter((entry) => linked.has(entry.id) || !entry.archived && entry.kind === "rule");
+    const supplemental = p.bible.entries.filter((entry) => !entry.archived && !withRules.includes(entry)).slice(0, 24);
+    return {
+      title: p.title, brief: p.brief, language: p.language, direction, phase: phase.title,
+      minDay: window.lower, maxDay: window.upper,
+      existing: references.map(({ id, title, summary, day }) => ({ id, title, summary, day })),
+      bible: [...withRules, ...supplemental].map(({ id, kind, name, summary }) => ({ id, kind, name, summary })),
+    };
+  }
+
+  async function proposePhase(p, phaseId, count, direction, form) {
+    const phase = p.phases.find((item) => item.id === phaseId);
+    if (!phase || phaseBusy) return;
+    if (!native || !modelConfigured) {
+      notify("请在模型设置中配置 AI 服务后再生成。");
+      if (native) void openModelSettings();
+      return;
+    }
+    phaseBusy = true;
+    form.querySelector('[type="submit"]').disabled = true;
+    const context = phaseContext(p, phase, direction);
+    try {
+      const raw = await native.invoke("propose_phase_events", { context, count });
+      if (project() !== p || !dialog.open || !form.isConnected) return;
+      const titles = new Set(context.existing.map((item) => item.title.toLowerCase()));
+      const suggested = [];
+      for (const item of raw) {
+        const day = item.day ?? context.minDay;
+        const title = item.title.trim();
+        if (!title || titles.has(title.toLowerCase()) || day < context.minDay || day > context.maxDay) continue;
+        titles.add(title.toLowerCase());
+        suggested.push({ id: uid(), title, summary: item.summary, day, phase: phase.id, cause: "",
+          type: { setup: "铺垫", clue: "伏笔", turn: "转折", payoff: "回收" }[item.kind] ?? "铺垫",
+          track: item.candidate ? "候选" : "主线", bibleRefs: [...new Set(item.refs.filter((id) => S.entry(p, id)))] });
+      }
+      if (!suggested.length) return notify("AI 没有返回新的有效事件。");
+      phaseOffer = { projectId: p.id, phaseId, direction, context: JSON.stringify(context), suggested };
+      showDialog("审核阶段事件草案", `<form class="stack" data-form="phase-adopt">
+        <p>${html(phase.title)}</p>
+        ${suggested.map((item) => `<div class="bible-proposal"><input type="checkbox" name="event" value="${html(item.id)}" aria-label="${html(item.title)}" checked>
+          <div><strong>${html(item.title)}</strong><small>${dayText(item.day)} · ${html(item.summary)}</small>
+            ${selectField("track-" + item.id, "故事线", option("主线", t("主线事件"), item.track) + option("候选", t("候选分支"), item.track))}
+          </div></div>`).join("")}
+        <div class="toolbar">${submit("添加所选事件")}</div></form>`);
+    } catch (error) {
+      notify(displayError(error));
+    } finally {
+      phaseBusy = false;
+      form.querySelector('[type="submit"]').disabled = false;
+    }
   }
 
   function submitForm(form, submitter) {
@@ -1388,6 +1628,11 @@
         break;
       case "settings-world": {
         if (!value("title") || !value("brief")) return notify("请填写作品名和简介。");
+        for (const key of ["targetLength", "chapterWords"]) {
+          const length = value(key);
+          if (length) p[key] = Number(length);
+          else delete p[key];
+        }
         if (settingFields.some((field) => p[field] !== value(field))) {
           p.setupRevision++;
           p.chapters.forEach(S.invalidate);
@@ -1404,28 +1649,9 @@
         if (!value("title")) return notify("请为事件填写标题。");
         const event = { id: uid(), title: value("title"), day: Number(value("day")), phase: value("phase"),
           type: "铺垫", track: value("track"), cause: "", summary: value("summary"), bibleRefs: [] };
-        if (!phaseFits(p, event.phase, event.day)) return notify("故事日序超出该阶段与相邻阶段的时间范围。");
-        const opening = eventOpening;
-        const parent = getEvent(p, opening?.from);
-        if (parent && S.compare(p, parent, event) > 0) return notify(graphError("backward"));
-        const before = S.mainPath(p);
-        const wantMain = event.track === "主线";
-        const preceding = before.map((key) => getEvent(p, key)).filter((item) => S.compare(p, item, event) <= 0);
-        const anchor = opening?.kind === "route" ? opening.from : preceding.at(-1)?.id ?? S.ROOT;
-        if (wantMain && anchor !== S.ROOT && !before.includes(anchor)) return notify("从候选事件创建的后续事件应先保存为候选。");
-        const next = p.graph.edges.find((link) => link.kind === "route" && link.selected && link.from === anchor);
-        if (wantMain && next && S.compare(p, event, getEvent(p, next.to)) > 0) return notify(graphError("backward"));
-        p.events.push(event);
-        if (wantMain && next) {
-          next.selected = false;
-          p.graph.edges.push(S.makeEdge(event.id, next.to, "route", true));
-        }
-        p.graph.edges.push(S.makeEdge(anchor, event.id, "route", wantMain));
-        if (opening?.kind === "cause" && parent) p.graph.edges.push(S.makeEdge(parent.id, event.id, "cause"));
-        if (opening?.position) p.graph.positions[event.id] = opening.position;
+        const error = S.insertEvent(p, event, eventOpening);
+        if (error) return notify(graphError(error));
         eventOpening = null;
-        S.sync(p);
-        S.affectedByRoute(p, { before, after: S.mainPath(p) }).forEach(S.invalidate);
         selectedEvent = event.id;
         editingEvent = "";
         if (timelinePhase !== "all") timelinePhase = event.phase;
@@ -1434,6 +1660,33 @@
         persist(p);
         render();
         notify("事件已加入时间线。");
+        break;
+      }
+      case "phase-proposal":
+        void proposePhase(p, value("phase"), Number(value("count")), value("direction"), form);
+        break;
+      case "phase-adopt": {
+        const draft = phaseOffer;
+        if (draft?.projectId !== p.id) break;
+        const phase = p.phases.find((item) => item.id === draft.phaseId);
+        if (!phase || JSON.stringify(phaseContext(p, phase, draft.direction)) !== draft.context) return notify("时间线已变动，请重新预览。");
+        const picked = new Set(data.getAll("event"));
+        const accepted = draft.suggested.filter((item) => picked.has(item.id)).sort((a, b) => a.day - b.day);
+        if (!accepted.length) return notify("请至少选择一个新条目。");
+        const added = [];
+        for (const item of accepted) {
+          item.track = value("track-" + item.id) === "候选" ? "候选" : "主线";
+          if (!S.insertEvent(p, item)) added.push(item);
+        }
+        if (!added.length) return notify("所选事件无法接入当前时间线。");
+        selectedEvent = canvasFocus = added[0].id;
+        timelinePhase = phase.id;
+        timelineTrack = "all";
+        phaseOffer = null;
+        dialog.close();
+        persist(p);
+        render();
+        notify(added.length === accepted.length ? "所选事件已加入时间线。" : "部分事件已加入，其余事件与时间线冲突。");
         break;
       }
       case "event": {
@@ -1544,13 +1797,36 @@
       }
       case "new-chapter": {
         if (!value("title")) return notify("请填写章节标题。");
-        const chapter = { id: uid(), title: value("title"), eventIds: [], body: "", reviewed: false };
+        const chapter = { id: uid(), title: value("title"), beat: value("beat"), eventIds: [], body: "", reviewed: false, revision: 0 };
         p.chapters.push(chapter);
         selectedChapter = chapter.id;
         dialog.close();
         persist(p);
         render();
         notify("章节已添加。");
+        break;
+      }
+      case "milestone-plan":
+        void offerMilestone(p, value("event"), Number(value("count")), value("direction"), form);
+        break;
+      case "milestone-adopt": {
+        const plan = chapterProposal;
+        if (!plan || plan.projectId !== p.id || !plan.sourceEvent) break;
+        const item = getEvent(p, plan.sourceEvent);
+        if (item?.track !== "主线" || JSON.stringify(milestoneContext(p, item, plan.direction)) !== plan.context) {
+          return notify("时间线或章纲已变动，请重新规划。");
+        }
+        const after = value("after");
+        const index = after ? p.chapters.findIndex((chapter) => chapter.id === after) : p.chapters.length - 1;
+        if (after && index === -1) return notify("找不到插入位置。");
+        p.chapters.splice(index + 1, 0, ...plan.chapters);
+        p.chapters.slice(index + 1 + plan.chapters.length, index + 2 + plan.chapters.length).forEach(S.invalidate);
+        selectedChapter = plan.chapters[0].id;
+        chapterProposal = null;
+        dialog.close();
+        persist(p);
+        navigate("chapters");
+        notify("章节草案已应用。");
         break;
       }
       case "chapter": {
@@ -1583,6 +1859,17 @@
       case "model-settings": void openModelSettings(); break;
       case "offline-start": void createFromIdea(true); break;
       case "open-project": openProject(id); break;
+      case "import-project": chooseArchive(); break;
+      case "confirm-import": {
+        if (!importOffer) break;
+        const imported = importOffer;
+        importOffer = null;
+        state.projects.push(imported);
+        dialog.close();
+        openProject(imported.id);
+        void flushWorkspace().then(() => notify("作品备份已恢复。")).catch(() => notify("本地数据库保存失败。请稍后重试或导出备份。"));
+        break;
+      }
       case "open-bible": {
         const item = S.entry(p, id);
         if (!item || !discardBibleEdits()) break;
@@ -1697,7 +1984,7 @@
         if (!cause) break;
         timelinePhase = "all";
         timelineTrack = "all";
-        selectedEvent = id;
+        selectedEvent = canvasFocus = id;
         editingEvent = "";
         render();
         $('.event-row[aria-current="true"]', view)?.focus();
@@ -1705,7 +1992,7 @@
       }
       case "open-event":
         if (!discardBibleEdits()) break;
-        selectedEvent = id;
+        selectedEvent = canvasFocus = id;
         timelinePhase = "all";
         timelineTrack = "all";
         navigate("timeline");
@@ -1715,6 +2002,15 @@
         navigate("chapters");
         break;
       case "new-event": editNewEvent(); break;
+      case "propose-phase": {
+        const activePhase = getEvent(p, selectedEvent)?.phase ?? p.phases[0].id;
+        showDialog("补充阶段事件", `<form class="stack" data-form="phase-proposal">
+          ${selectField("phase", "故事阶段", p.phases.map((phase) => option(phase.id, phase.title, activePhase)).join(""))}
+          <label class="field"><span>${t("事件数量")}</span><input name="count" type="number" min="1" max="12" value="4" required></label>
+          ${textField("direction", "补充方向（选填）", "", { multiline: true })}
+          <div class="toolbar">${submit("生成事件草案")}</div></form>`);
+        break;
+      }
       case "manage-phases": editPhases(p); break;
       case "adopt-event": previewBranch(p, id); break;
       case "adopt-edge": {
@@ -1740,12 +2036,14 @@
       }
       case "new-chapter":
         showDialog("新增章节", `<form data-form="new-chapter" class="stack">
-          ${textField("title", "章节标题", "", { required: true })}<div class="toolbar">${submit("新增章节")}</div>
+          ${textField("title", "章节标题", "", { required: true })}
+          ${textField("beat", "章纲", "", { multiline: true })}<div class="toolbar">${submit("新增章节")}</div>
         </form>`);
         break;
       case "split-chapters": void offerChapters(p); break;
+      case "plan-milestone": editMilestone(p, id); break;
       case "apply-chapters": {
-        if (chapterProposal?.projectId !== p.id) break;
+        if (chapterProposal?.projectId !== p.id || chapterProposal.sourceEvent) break;
         if (JSON.stringify(unassignedEvents(p).map((entry) => entry.id)) !== JSON.stringify(chapterProposal.eventIds)) {
           dialog.close();
           chapterProposal = null;
@@ -1846,18 +2144,7 @@
         const task = p.queue.find((entry) => entry.id === id && entry.status === "done");
         const chapter = task && getChapter(p, task.chapterId);
         if (!task?.output.trim() || !chapter) break;
-        if (!writableChapter(p, chapter) || (task.context && JSON.stringify(task.context) !== JSON.stringify(chapterContext(p, chapter)))) {
-          return notify("该生成稿对应旧的章节或设定，请重新生成。");
-        }
-        snapshot(p, chapter, "采用生成稿前备份");
-        chapter.body = task.output;
-        S.invalidate(chapter);
-        snapshot(p, chapter, "采用生成稿");
-        selectedChapter = chapter.id;
-        review = null;
-        dialog.close();
-        persist(p);
-        navigate("editor");
+        void adoptGeneratedDraft(p, task, chapter).catch((error) => notify(displayError(error)));
         break;
       }
       case "edit-chapter":
@@ -1916,10 +2203,8 @@
         const chapter = item && getChapter(p, item.chapterId);
         if (!chapter) break;
         snapshot(p, chapter, "恢复前备份");
-        chapter.body = item.body;
-        S.invalidate(chapter);
+        S.replaceBody(p, chapter, item.body);
         selectedChapter = chapter.id;
-        review = null;
         persist(p);
         dialog.close();
         navigate("editor");
@@ -1949,6 +2234,7 @@
     state.projects.forEach(S.normalize);
     localizeShell();
     $("#new-story-language").value = interfaceLanguage();
+    offlineStart.hidden = false;
     motion.addEventListener("click", () => {
       state.settings.motion = !state.settings.motion;
       setMotion();
@@ -1973,7 +2259,6 @@
       if (!discardBibleEdits()) { event.target.value = interfaceLanguage(); return; }
       state.settings.locale = event.target.value;
       bibleEditing = false;
-      review = null;
       localizeShell();
       $("#generate-label").textContent = t(generate.disabled ? "生成中" : "生成设定");
       status.textContent = "";
@@ -1981,6 +2266,15 @@
       render();
     });
     view.addEventListener("change", (event) => {
+      if (event.target.id === "canvas-phase" && event.target.value) {
+        const p = project();
+        const matches = orderedEvents(p).filter((item) => item.phase === event.target.value);
+        const item = matches.find((item) => item.track === "主线") ?? matches[0];
+        if (!item) return notify("待添加事件");
+        selectedEvent = canvasFocus = item.id;
+        editingEvent = "";
+        render();
+      }
       if (event.target.name === "project-language") {
         const p = project();
         if (p.language !== event.target.value) {
@@ -2006,20 +2300,16 @@
       const p = project();
       const chapter = getChapter(p, event.target.dataset.chapter);
       if (!chapter) return;
-      chapter.body = event.target.value;
-      S.invalidate(chapter);
+      const hadReport = Boolean(S.currentReview(chapter));
+      S.replaceBody(p, chapter, event.target.value);
       delete chapter.provisional;
       $("#chapter-count").textContent = formatCount(letterCount(chapter.body));
       const approve = $('[data-action="approve-draft"]', view);
       if (approve) approve.disabled = !chapter.body.trim() || !writableChapter(p, chapter);
-      const badge = $(".editor-pane aside .chip.done", view);
-      if (badge) badge.remove();
-      const items = $(".review-list", view);
-      if (items) {
-        items.textContent = t("正文已编辑，请重新核对。");
-        review = null;
+      const panel = $(".review-panel", view);
+      if (panel && (hadReport || panel.querySelector(".chip.done, .canon-history button:not([disabled])"))) {
+        panel.outerHTML = localizeView(reviewPanel(p, chapter));
       }
-      $(".review-panel .canon-history", view)?.remove();
       persist(p);
     });
     idea.addEventListener("input", () => {

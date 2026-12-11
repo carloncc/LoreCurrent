@@ -64,7 +64,7 @@
     }
     for (const item of p.events) item.bibleRefs ??= [];
     for (const chapter of p.chapters) chapter.revision ??= 0;
-    if (p.id === "rain-city-demo" && !p.bible.seeded && !p.bible.entries.length) {
+    if ((p.id === "rain-city-demo" || p.scenario === "rain-city") && !p.bible.seeded && !p.bible.entries.length) {
       const protagonist = makeEntry("character", "闻遥", "调查雨城的市政地图师。", { identity: "市政地图师", motivation: "证明雨夜之城的存在", rank: "实习地图师" });
       const city = makeEntry("location", "雨夜之城", "每次降雨时与临港重叠的旧城。", { access: "在第七声钟响后进入" });
       const guild = makeEntry("faction", "临港测绘局", "维护临港公共地图。", { goals: "保障城市坐标一致" });
@@ -139,6 +139,45 @@
     const affected = new Set([...preview.before.slice(common), ...preview.after.slice(common)]);
     return p.chapters.filter((chapter) => chapter.eventIds.some((key) => affected.has(key)));
   }
+
+  function phaseWindow(p, phase, exclude) {
+    const index = p.phases.findIndex((value) => value.id === phase);
+    if (index < 0) return null;
+    let lower = 0;
+    let upper = 99_999;
+    for (const item of p.events) {
+      if (item.id === exclude || item.phase === phase) continue;
+      const phaseIndex = p.phases.findIndex((value) => value.id === item.phase);
+      if (phaseIndex < index) lower = Math.max(lower, item.day);
+      if (phaseIndex > index) upper = Math.min(upper, item.day);
+    }
+    return { lower, upper };
+  }
+
+  function insertEvent(p, item, opening) {
+    const window = phaseWindow(p, item.phase);
+    if (!window || !Number.isInteger(item.day) || item.day < window.lower || item.day > window.upper) return "phase";
+    const parent = event(p, opening?.from);
+    if (parent && compare(p, parent, item) > 0) return "backward";
+    const before = mainPath(p);
+    const wantMain = item.track === "主线";
+    const preceding = before.map((key) => event(p, key)).filter((other) => compare(p, other, item) <= 0);
+    const anchor = opening?.kind === "route" ? opening.from : preceding.at(-1)?.id ?? ROOT;
+    if (wantMain && anchor !== ROOT && !before.includes(anchor)) return "candidate";
+    const next = p.graph.edges.find((link) => link.kind === "route" && link.selected && link.from === anchor);
+    if (wantMain && next && compare(p, item, event(p, next.to)) > 0) return "backward";
+    p.events.push(item);
+    if (wantMain && next) {
+      next.selected = false;
+      p.graph.edges.push(makeEdge(item.id, next.to, "route", true));
+    }
+    p.graph.edges.push(makeEdge(anchor, item.id, "route", wantMain));
+    if (opening?.kind === "cause" && parent) p.graph.edges.push(makeEdge(parent.id, item.id, "cause"));
+    if (opening?.position) p.graph.positions[item.id] = opening.position;
+    sync(p);
+    affectedByRoute(p, { before, after: mainPath(p) }).forEach(invalidate);
+    return "";
+  }
   function invalidate(chapter) {
     if (chapter.body?.trim() || chapter.reviewed) chapter.stale = true;
     chapter.reviewed = false;
@@ -150,12 +189,30 @@
   }
   function associations(p, key) {
     const item = entry(p, key);
-    const related = p.bible.entries.filter((other) => Object.values(other.links).some((keys) => keys.includes(key)));
-    const keys = new Set([key, ...related.map((other) => other.id)]);
+    const reverse = new Map();
+    for (const other of p.bible.entries) {
+      for (const ref of new Set(Object.values(other.links).flat())) {
+        const users = reverse.get(ref) ?? [];
+        users.push(other);
+        reverse.set(ref, users);
+      }
+    }
+    const related = reverse.get(key) ?? [];
+    const keys = new Set([key]);
+    const queue = [...related];
+    for (let index = 0; index < queue.length; index++) {
+      const other = queue[index];
+      if (keys.has(other.id)) continue;
+      keys.add(other.id);
+      queue.push(...(reverse.get(other.id) ?? []));
+    }
+    const scenes = p.bible.entries.filter((other) => keys.has(other.id) && other.kind === "scene");
+    const sceneEvents = new Set(scenes.map((scene) => scene.eventId));
+    const sceneChapters = new Set(scenes.map((scene) => scene.chapterId));
     return {
       entries: related,
-      events: p.events.filter((value) => value.id === item?.eventId || related.some((other) => other.eventId === value.id) || value.bibleRefs.some((ref) => keys.has(ref))),
-      chapters: p.chapters.filter((chapter) => chapter.id === item?.chapterId || related.some((other) => other.chapterId === chapter.id)),
+      events: p.events.filter((value) => value.id === item?.eventId || sceneEvents.has(value.id) || value.bibleRefs.some((ref) => keys.has(ref))),
+      chapters: p.chapters.filter((chapter) => chapter.id === item?.chapterId || sceneChapters.has(chapter.id)),
     };
   }
   function invalidateEntry(p, key) {
@@ -168,7 +225,11 @@
   }
   const scenesAt = (p, key, chapterId) => p.bible.entries.filter((item) => item.kind === "scene" &&
     (item.eventId === key || (!item.eventId && chapterId && item.chapterId === chapterId)));
-  function stateAt(p, key, branch) {
+  const supportsChange = (chapter, change) =>
+    Boolean(chapter?.eventIds.includes(change.eventId) && change.quote && chapter.body.includes(change.quote));
+  const hasEvidence = (p, change) => supportsChange(p.chapters.find((chapter) => chapter.id === change.chapterId), change);
+
+  function stateAt(p, key, branch, after = false) {
     const target = event(p, key);
     const path = branch ?? mainPath(p);
     const order = new Map(path.map((id, index) => [id, index]));
@@ -176,7 +237,8 @@
     const earlier = (change) => {
       const index = order.get(change.eventId);
       if (index === undefined) return false;
-      return at !== undefined ? index < at : compare(p, event(p, change.eventId), target) < 0;
+      if (at !== undefined) return (index < at || (after && index === at)) && hasEvidence(p, change);
+      return compare(p, event(p, change.eventId), target) < 0 && hasEvidence(p, change);
     };
     const changes = target ? p.bible.changes.filter(earlier).sort((a, b) => order.get(a.eventId) - order.get(b.eventId)) : [];
     return p.bible.entries.map((item) => {
@@ -190,10 +252,10 @@
       return { ...item, fields, links };
     });
   }
-  function contextAt(p, key, chapterId, branch) {
+  function contextAt(p, key, chapterId, branch, after) {
     const scenes = scenesAt(p, key, chapterId);
     const explicit = new Set([...(event(p, key)?.bibleRefs ?? []), ...scenes.map((item) => item.id)]);
-    const entries = stateAt(p, key, branch);
+    const entries = stateAt(p, key, branch, after);
     const included = entries.filter((item) => (explicit.has(item.id) || (!item.archived && item.kind === "rule")));
     const queued = [...included];
     const seen = new Set(included.map((item) => item.id));
@@ -214,13 +276,14 @@
     if (!item || item.archived || !Object.hasOwn(categories[item.kind][2], proposal.field)) return "invalid";
     const path = mainPath(p);
     if (!path.includes(proposal.eventId)) return "inactive";
-    if (p.bible.changes.some((change) => change.eventId === proposal.eventId && change.entryId === proposal.entryId && change.field === proposal.field)) return "duplicate";
+    if (p.bible.changes.some((change) => change.eventId === proposal.eventId && change.entryId === proposal.entryId &&
+        change.field === proposal.field && hasEvidence(p, change))) return "duplicate";
     const canonical = stateAt(p, proposal.eventId).find((value) => value.id === item.id);
     if ((canonical?.fields[proposal.field] ?? "") !== proposal.before) return "stale";
     if (proposal.beforeRefs && String(canonical?.links[proposal.field] ?? []) !== String(proposal.beforeRefs)) return "stale";
     if (proposal.afterRefs?.some((key) => !linkKinds[proposal.field]?.includes(entry(p, key)?.kind))) return "invalid";
     const later = p.bible.changes.some((change) => change.entryId === proposal.entryId && change.field === proposal.field &&
-      path.indexOf(change.eventId) > path.indexOf(proposal.eventId));
+      path.indexOf(change.eventId) > path.indexOf(proposal.eventId) && hasEvidence(p, change));
     return later ? "stale" : "";
   }
   function proposalsFromReview(p, chapter, values) {
@@ -247,20 +310,52 @@
     if (error) return error;
     const item = entry(p, proposal.entryId);
     p.bible.changes.push({ ...proposal, date, entryName: item.name });
+    invalidateAfterChange(p, proposal);
+    return "";
+  }
+
+  function invalidateAfterChange(p, change) {
     const path = mainPath(p);
-    const later = new Set(path.slice(path.indexOf(proposal.eventId) + 1));
+    const position = path.indexOf(change.eventId);
+    if (position === -1) return;
+    const item = entry(p, change.entryId);
+    const later = new Set(path.slice(position + 1));
     const associationsForEntry = associations(p, item.id);
     const uses = new Set(associationsForEntry.events.map((value) => value.id));
     for (const chapter of p.chapters) {
       const related = chapter.eventIds.some((key) => later.has(key) &&
         (uses.has(key) || item.kind === "rule" || contextAt(p, key, chapter.id, path).some((value) => value.id === item.id)));
       if (related || associationsForEntry.chapters.includes(chapter)) {
-        if (chapter.id === proposal.chapterId) { if (chapter.body?.trim()) chapter.stale = true; chapter.reviewed = false; }
+        if (chapter.id === change.chapterId) { if (chapter.body?.trim()) chapter.stale = true; chapter.reviewed = false; }
         else invalidate(chapter);
       }
     }
-    return "";
   }
+
+  function revalidateEvidence(p, chapter, before) {
+    for (const change of p.bible.changes) {
+      if (change.chapterId === chapter.id && supportsChange(before, change) !== supportsChange(chapter, change)) {
+        invalidateAfterChange(p, change);
+      }
+    }
+  }
+
+  function replaceBody(p, chapter, value) {
+    if (chapter.body === value) return;
+    const prior = { body: chapter.body, eventIds: chapter.eventIds };
+    chapter.body = value;
+    invalidate(chapter);
+    revalidateEvidence(p, chapter, prior);
+  }
+
+  function saveReview(p, chapter, items, changes, date, source) {
+    chapter.reviewReport = { revision: chapter.revision, date, source, items: items.slice(0, 12) };
+    p.bible.proposals = p.bible.proposals.filter((item) => item.chapterId !== chapter.id)
+      .concat(proposalsFromReview(p, chapter, changes));
+  }
+
+  const currentReview = (chapter) => chapter.reviewReport?.revision === chapter.revision && chapter.reviewReport
+    ? chapter.reviewReport : null;
   function modelEntries(records) {
     return (Array.isArray(records) ? records : []).slice(0, 100).flatMap((record) => {
       if (!record || !Object.hasOwn(categories, record.kind) || typeof record.name !== "string" || !record.name.trim()) return [];
@@ -287,5 +382,137 @@
     }
     return { entries: prepared.map(({ item }) => item), byKey };
   }
-  Object.assign(globalThis, { loreStory: { ROOT, categories, linkKinds, compare, ordered, entry, makeEdge, makeEntry, normalize, mainPath, sync, connectionError, routePreview, affectedByRoute, invalidate, invalidateEvents, associations, invalidateEntry, scenesAt, stateAt, contextAt, proposalsFromReview, proposalError, accept, materialize } });
+
+  function chapterReadiness(p, chapter) {
+    if (chapter.eventIds.some((key) => event(p, key)?.track !== "主线")) return "inactive";
+    return chapter.eventIds.length || chapter.beat?.trim() ? "ready" : "empty";
+  }
+
+  function milestoneChapters(eventId, parts, count) {
+    if (!Array.isArray(parts) || parts.length !== count || parts.some((part) =>
+      typeof part?.title !== "string" || !part.title.trim() || typeof part.beat !== "string" || !part.beat.trim())) {
+      throw new Error("章纲不完整，请重新规划。");
+    }
+    return parts.map((part, index) => ({
+      id: id(), title: part.title.trim().slice(0, 140), beat: part.beat.trim().slice(0, 4000),
+      eventIds: [eventId], milestonePart: { eventId, index: index + 1, total: count },
+      body: "", reviewed: false, revision: 0,
+    }));
+  }
+
+  const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  const validId = (value) => typeof value === "string" && value.length > 0 && value.length < 200 &&
+    ![ROOT, "__proto__", "constructor", "prototype"].includes(value);
+  const isText = (value) => typeof value === "string";
+  const optionalText = (value) => value === undefined || isText(value);
+  const badArchive = () => { throw new Error("这不是有效的 LoreCurrent 作品备份。"); };
+  const brokenRefs = () => { throw new Error("备份包含失效的引用，无法恢复。"); };
+
+  function indexed(values, limit, check) {
+    if (!Array.isArray(values) || values.length > limit) badArchive();
+    const byId = new Map();
+    for (const value of values) {
+      if (!isRecord(value) || !validId(value.id) || byId.has(value.id) || !check(value)) badArchive();
+      byId.set(value.id, value);
+    }
+    return byId;
+  }
+
+  function checkRefs(keys, ids, filter = () => true) {
+    if (!Array.isArray(keys) || keys.length > ids.size || keys.some((key) => !ids.has(key) || !filter(ids.get(key)))) brokenRefs();
+  }
+
+  function checkArchiveGraph(graph, events) {
+    if (!isRecord(graph) || !isRecord(graph.positions)) badArchive();
+    const edges = indexed(graph.edges, 50_000, (edge) => ["route", "cause"].includes(edge.kind) &&
+      optionalText(edge.from) && optionalText(edge.to) && (edge.selected === undefined || typeof edge.selected === "boolean"));
+    const outgoing = new Map();
+    const degree = new Map([[ROOT, 0], ...[...events.keys()].map((key) => [key, 0])]);
+    const choices = new Set();
+    const keys = new Set();
+    for (const edge of edges.values()) {
+      if (!degree.has(edge.from) || !events.has(edge.to) || (edge.from === ROOT && edge.kind === "cause")) brokenRefs();
+      const key = JSON.stringify([edge.kind, edge.from, edge.to]);
+      if (keys.has(key)) brokenRefs();
+      keys.add(key);
+      if (edge.kind === "route" && edge.selected) {
+        if (choices.has(edge.from)) brokenRefs();
+        choices.add(edge.from);
+      }
+      const targets = outgoing.get(edge.from) ?? [];
+      targets.push(edge.to);
+      outgoing.set(edge.from, targets);
+      degree.set(edge.to, degree.get(edge.to) + 1);
+    }
+    const queue = [...degree].filter(([, count]) => !count).map(([key]) => key);
+    for (let index = 0; index < queue.length; index++) {
+      for (const target of outgoing.get(queue[index]) ?? []) {
+        degree.set(target, degree.get(target) - 1);
+        if (!degree.get(target)) queue.push(target);
+      }
+    }
+    if (queue.length !== degree.size) brokenRefs();
+    for (const [key, position] of Object.entries(graph.positions)) {
+      if (!events.has(key) || !isRecord(position) || !Number.isFinite(position.x) || !Number.isFinite(position.y)) brokenRefs();
+    }
+  }
+
+  function readArchive(json, copyId) {
+    let p;
+    try { p = JSON.parse(json); } catch { badArchive(); }
+    if (!isRecord(p) || !isText(p.title) || !p.title.trim()) badArchive();
+    if ([p.archiveVersion, p.graph?.version, p.bible?.version].some((version) => version !== undefined && version !== 1)) {
+      throw new Error("这份备份需要更新版本的 LoreCurrent。");
+    }
+    if (!["title", "genre", "premise", "brief", "roles", "rules", "setting"].every((key) => optionalText(p[key])) ||
+      (p.language !== undefined && !["zh-CN", "en"].includes(p.language)) ||
+      (p.chapterWords !== undefined && (!Number.isInteger(p.chapterWords) || p.chapterWords < 200 || p.chapterWords > 20_000)) ||
+      (p.targetLength !== undefined && (!Number.isInteger(p.targetLength) || p.targetLength < 200 || p.targetLength > 20_000_000))) badArchive();
+    const phases = indexed(p.phases, 10_000, (phase) => isText(phase.title));
+    if (!phases.size) badArchive();
+    const events = indexed(p.events, 20_000, (item) => isText(item.title) && optionalText(item.summary) && phases.has(item.phase) &&
+      Number.isInteger(item.day) && item.day >= 0 && item.day <= 99_999 && optionalText(item.type) && optionalText(item.track) && optionalText(item.cause));
+    const chapters = indexed(p.chapters, 20_000, (chapter) => isText(chapter.title) && isText(chapter.body) && optionalText(chapter.beat) &&
+      (chapter.reviewReport === undefined || (isRecord(chapter.reviewReport) && Array.isArray(chapter.reviewReport.items) &&
+        chapter.reviewReport.items.length <= 12 && chapter.reviewReport.items.every((item) => isRecord(item) && isText(item.label)))));
+    for (const chapter of chapters.values()) checkRefs(chapter.eventIds, events);
+    if (p.graph !== undefined) checkArchiveGraph(p.graph, events);
+    if (p.bible !== undefined) {
+      if (!isRecord(p.bible)) badArchive();
+      const entries = indexed(p.bible.entries, 20_000, (item) => Object.hasOwn(categories, item.kind) &&
+        isText(item.name) && optionalText(item.summary) && isRecord(item.fields) && isRecord(item.links) &&
+        Object.values(item.fields).every(isText));
+      for (const item of entries.values()) {
+        for (const [field, refs] of Object.entries(item.links)) {
+          if (!Object.hasOwn(linkKinds, field)) brokenRefs();
+          checkRefs(refs, entries, (target) => linkKinds[field].includes(target.kind));
+        }
+        if (item.eventId && !events.has(item.eventId) || item.chapterId && !chapters.has(item.chapterId)) brokenRefs();
+      }
+      for (const item of events.values()) checkRefs(item.bibleRefs ?? [], entries);
+      for (const key of ["changes", "proposals"]) {
+        const value = indexed(p.bible[key], 30_000, (change) =>
+          [change.field, change.before, change.after, change.quote].every(isText));
+        for (const change of value.values()) {
+          const item = entries.get(change.entryId);
+          if (!item || !Object.hasOwn(categories[item.kind][2], change.field) || !events.has(change.eventId)) brokenRefs();
+          if (key === "proposals" && !chapters.has(change.chapterId)) brokenRefs();
+          if (change.afterRefs) checkRefs(change.afterRefs, entries);
+          if (change.beforeRefs) checkRefs(change.beforeRefs, entries);
+        }
+      }
+    } else if ([...events.values()].some((item) => item.bibleRefs?.length)) brokenRefs();
+    indexed(p.versions ?? [], 50_000, (version) => isText(version.body) && isText(version.chapterTitle) &&
+      isText(version.label) && optionalText(version.chapterId) && optionalText(version.date));
+    indexed(p.queue ?? [], 50_000, (job) => isText(job.chapterTitle) && isText(job.output) &&
+      ["queued", "running", "done", "stopped", "failed"].includes(job.status));
+    p.queue ??= [];
+    p.versions ??= [];
+    p.id = copyId;
+    p.updated = new Date().toISOString();
+    for (const job of p.queue) if (["queued", "running"].includes(job.status)) job.status = "stopped";
+    return normalize(p);
+  }
+
+  Object.assign(globalThis, { loreStory: { ROOT, categories, linkKinds, compare, ordered, entry, makeEdge, makeEntry, normalize, mainPath, sync, connectionError, routePreview, affectedByRoute, phaseWindow, insertEvent, invalidate, invalidateEvents, associations, invalidateEntry, scenesAt, stateAt, contextAt, proposalsFromReview, proposalError, accept, materialize, chapterReadiness, milestoneChapters, readArchive, hasEvidence, revalidateEvidence, replaceBody, saveReview, currentReview } });
 })();

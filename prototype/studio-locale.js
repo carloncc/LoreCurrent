@@ -71,6 +71,14 @@ API 密钥|API Key
 作品名|Novel Title
 编辑简报与设定|Edit Brief and Setting
 创作进度|Writing Progress
+运行中|Running
+篇幅规划|Length Plan
+全书目标|Novel Length Target
+全书目标（选填）|Novel Length Target (Optional)
+作品单章目标（选填）|Chapter Length for This Novel (Optional)
+预计章节数|Estimated Chapters
+篇幅进度|Length Progress
+预计章节数按目标篇幅计算，主线事件数由整书时间线决定。|The chapter estimate follows the length target. Plan milestones separately on the timeline.
 章节进度|Chapter Progress
 查看时间线|View Timeline
 规划章节|Plan Chapters
@@ -168,6 +176,18 @@ API 密钥|API Key
 故事阶段|Story Phase
 管理阶段|Manage Phases
 管理故事阶段|Manage Story Phases
+定位阶段|Jump to Phase
+补充阶段事件|Expand Story Phase
+事件数量|Number of Events
+补充方向（选填）|Expansion Direction (Optional)
+生成事件草案|Generate Event Proposal
+审核阶段事件草案|Review Phase Events
+添加所选事件|Add Selected Events
+每次可补充 1 至 12 个事件。|Add 1 to 12 phase events at a time.
+AI 没有返回新的有效事件。|The model returned no new valid events.
+所选事件已加入时间线。|The selected events were added to the timeline.
+所选事件无法接入当前时间线。|The selected events could not be added to the current timeline.
+部分事件已加入，其余事件与时间线冲突。|Some events were added. The others conflict with the timeline.
 待添加事件|No Events Yet
 故事事件|Story Events
 筛选事件|Filter Events
@@ -200,6 +220,24 @@ API 密钥|API Key
 自动拆章|Suggest Chapters
 生成未写章节|Draft Unwritten Chapters
 新增章节|Add Chapter
+章纲|Chapter Beat
+规划多章|Plan Multiple Chapters
+围绕里程碑规划多章|Plan Chapters Around a Milestone
+主线里程碑|Main Milestone
+规划章数|Number of Chapters
+章纲方向（选填）|Outline Direction (Optional)
+章纲可单独用于生成，也可以限定本章在某个里程碑中讲述的部分。|Draft from this beat alone or use it to define this chapter’s part of a milestone.
+多章共用一个事件引用，每章都有自己的章纲。|The chapters share one milestone and each has its own beat.
+请先在整书时间线上添加主线事件。|Add a main-route event to the story timeline first.
+每个里程碑可一次规划 2 至 24 章。|Plan 2 to 24 chapters around a milestone at a time.
+章纲不完整，请重新规划。|The proposed chapter beats are incomplete. Generate them again.
+生成章节草案|Generate Chapter Proposal
+目录末尾|End of Contents
+插入位置|Insert After
+时间线或章纲已变动，请重新规划。|The timeline or outline changed. Generate the chapter proposal again.
+找不到插入位置。|The insertion point could not be found.
+请选择已写章纲或关联主线事件、且尚未排队的章节。|Choose a chapter with a beat or a main-route event and no queued job.
+请先写章纲或关联主线事件。|Write a chapter beat or link a main-route event first.
 章节目录|Table of Contents
 先新增一章，再从时间线选择要讲述的事件。|Add a chapter, then choose the events it will cover.
 章节详情|Chapter Details
@@ -238,6 +276,10 @@ API 密钥|API Key
 审阅|Review
 核对中…|Reviewing…
 核对正文|Check Manuscript
+本地核对|Local Review
+AI 核对|AI Review
+正文或设定已变动，请重新核对。|The manuscript or canon changed. Check it again.
+证据已变动|Evidence Changed
 核对正文是否覆盖所引用事件，并检查写作一致性。|Check the manuscript against its events and story canon.
 本章尚未引用时间线事件。|This chapter has no linked events yet.
 标记审阅通过|Approve Chapter
@@ -248,6 +290,15 @@ API 密钥|API Key
 纯文本|Plain Text
 适合复制或导入编辑器|Copy or import into a text editor
 作品资料|Story Data
+导入作品|Import Novel
+恢复作品备份|Restore Novel Backup
+恢复为新作品|Restore as New Novel
+备份会恢复为独立作品，原作品仍在作品库。|The backup will become a separate novel in the library.
+作品备份已恢复。|The novel backup was restored.
+作品备份超过 100 MB。|This novel backup exceeds 100 MB.
+这不是有效的 LoreCurrent 作品备份。|This file is not a valid LoreCurrent novel backup.
+备份包含失效的引用，无法恢复。|The backup contains broken references and could not be restored.
+这份备份需要更新版本的 LoreCurrent。|This backup requires a newer version of LoreCurrent.
 包含设定、事件与版本|Includes canon, events, and versions
 正文版本|Manuscript Versions
 查看|View
@@ -265,6 +316,8 @@ API 密钥|API Key
 打开模型设置|Open Model Settings
 保存工作台设置|Save Preferences
 兼容服务地址|Compatible API Endpoint
+OpenAI 兼容服务地址|OpenAI-Compatible API Endpoint
+正文|Manuscript
 模型请求会将相关设定或正文发送给所配置的服务。密钥存放在 Windows 凭据管理器。|Model requests send relevant story details or manuscript text to the configured service. The key is stored in Windows Credential Manager.
 已存储，留空沿用|Stored · Leave blank to keep it
 本机无密钥服务可留空|Optional for keyless local services
@@ -370,6 +423,7 @@ API 密钥|API Key
     [/^(\d+) 章 · (.+)$/, (_, count, date) => `${count} chapters · ${date}`],
     [/^(\d+) 章$/, (_, count) => `${count} chapters`],
     [/^(\d+) 章已审阅$/, (_, count) => `${count} chapters approved`],
+    [/^(\d+) \/ (\d+) 章已审阅$/, (_, count, total) => `${count} / ${total} chapters approved`],
     [/^(\d+) 部作品$/, (_, count) => `${count} novels`],
     [/^(\d+) 个版本$/, (_, count) => `${count} versions`],
     [/^(\d+) 个阶段$/, (_, count) => `${count} phases`],

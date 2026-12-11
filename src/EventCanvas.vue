@@ -10,6 +10,7 @@ const props = defineProps<{
   edges: Edge[]
   kind: 'route' | 'cause'
   viewport?: ViewportTransform
+  focus?: string
   labels: Record<string, string>
   onPick: (id: string) => void
   onLink: (from: string, to: string) => void
@@ -22,6 +23,7 @@ const flow = useVueFlow('lorecurrent-event-canvas')
 const zoom = ref(props.viewport?.zoom ?? 0.82)
 let connecting: string | null = null
 let origin: XYPosition | null = null
+let focused = false
 
 function start(params: OnConnectStartParams) {
   connecting = params.handleType === 'source' ? params.nodeId ?? null : null
@@ -51,6 +53,13 @@ function moved(viewport: ViewportTransform) {
   props.onViewport(viewport)
 }
 
+function focusRequestedNode() {
+  const node = props.nodes.find((item) => item.id === props.focus)
+  if (focused || !node) return
+  focused = true
+  void flow.setCenter(node.position.x + 100, node.position.y + 47, { zoom: Math.max(zoom.value, 0.72) })
+}
+
 const arrows = props.edges.map((edge) => ({
   ...edge,
   markerEnd: { type: MarkerType.ArrowClosed, color: String(edge.style && 'stroke' in edge.style ? edge.style.stroke : '#277ee2'), width: 18, height: 18 },
@@ -65,6 +74,7 @@ const arrows = props.edges.map((edge) => ({
       @connect-start="start" @connect="connect" @connect-end="end"
       @node-click="({ node }) => node.type !== 'root' && onPick(node.id)" @edge-click="({ edge }) => onLinkPick(edge.id)"
       @node-drag-stop="({ nodes: dragged }) => dragged.forEach(({ id, position }) => onPosition(id, position))"
+      @nodes-initialized="focusRequestedNode"
       @move="({ flowTransform }) => moved(flowTransform)">
       <template #node-root="{ data }">
         <div class="canvas-root">

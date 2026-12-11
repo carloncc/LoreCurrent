@@ -84,19 +84,109 @@ test('stale quotations and invalid graph links cannot be applied', () => {
 
 test('a long outline keeps milestones and chapters independent', () => {
   const phases = Array.from({ length: 8 }, (_, i) => ({ id: String(i) }))
-  const events = Array.from({ length: 640 }, (_, i) => ({
-    id: 'river-' + i, title: 'Ferry Chronicle ' + i, phase: String(Math.floor(i / 80)), day: i * 3, track: '主线', cause: '',
+  const events = Array.from({ length: 96 }, (_, i) => ({
+    id: 'river-' + i, title: 'Ferry Chronicle ' + i, phase: String(Math.floor(i / 12)), day: i * 3, track: '主线', cause: '',
   }))
-  const chapters = Array.from({ length: 400 }, (_, i) => ({
-    id: 'chapter-' + i, eventIds: [events[i].id, ...(i < 240 ? [events[400 + i].id] : [])], body: '',
+  const targetLength = 2_400_000
+  const chapterWords = 3_000
+  const chapters = Array.from({ length: targetLength / chapterWords }, (_, i) => ({
+    id: 'chapter-' + i, eventIds: i % 5 === 0 ? [] : [events[Math.floor(i * events.length / 800)].id],
+    beat: 'Explore a new choice in the crossing.', body: '',
   }))
-  const project = story.normalize({ phases, events, chapters })
-  assert.equal(story.mainPath(project).length, 640)
-  assert.equal(project.chapters.filter((chapter) => chapter.eventIds.length === 2).length, 240)
+  const project = story.normalize({ phases, events, chapters, targetLength, chapterWords })
+  assert.equal(story.mainPath(project).length, 96)
+  assert.equal(project.chapters.length, 800)
+  assert.equal(project.chapters.filter((chapter) => !chapter.eventIds.length).length, 160)
+  assert.equal(project.chapters.filter((chapter) => story.chapterReadiness(project, chapter) === 'ready').length, 800)
   assert.equal(project.graph.edges.some((edge) => edge.kind === 'cause'), false)
 })
 
 test('English labels retain escaped writer-authored text', () => {
   const { markup } = globalThis.loreLocale
   assert.equal(markup('<h2>作品库</h2><p>&#20316;&#21697;&#24211;</p>', 'en'), '<h2>Library</h2><p>&#20316;&#21697;&#24211;</p>')
+})
+
+test('a JSON backup restores canon, canvas and drafts without restarting queued jobs', () => {
+  const { project, captain, quote } = riverNovel()
+  Object.assign(project, { id: 'river-test', title: 'The Ferry Chronicle', queue: [
+    { id: 'job1', chapterId: 'promotion', chapterTitle: 'Promotion', status: 'running', output: 'Working draft' },
+  ], versions: [{ id: 'v1', chapterId: 'promotion', chapterTitle: 'Promotion', body: quote, label: 'Draft', date: '2026-12-11' }] })
+  project.events.forEach((event) => { event.title = event.id })
+  project.chapters.forEach((chapter) => { chapter.title = chapter.id })
+  const [change] = story.proposalsFromReview(project, project.chapters[1], [
+    { entryId: captain.id, eventId: 'trial', field: 'rank', before: 'Pilot', after: 'Captain', quote },
+  ])
+  assert.equal(story.accept(project, change, '2026-12-11'), '')
+  const restored = story.readArchive(JSON.stringify(project), 'copied-project')
+  assert.equal(restored.id, 'copied-project')
+  assert.equal(restored.queue[0].status, 'stopped')
+  assert.equal(restored.queue[0].output, 'Working draft')
+  assert.deepEqual(restored.graph, project.graph)
+  assert.deepEqual(restored.versions, project.versions)
+  assert.deepEqual(restored.bible.changes, project.bible.changes)
+  assert.equal(project.queue[0].status, 'running')
+
+  const invalid = { ...project, graph: { ...project.graph, edges: [{ id: 'foreign', from: '@story', to: 'missing', kind: 'route' }] } }
+  assert.throws(() => story.readArchive(JSON.stringify(invalid), 'copy'), /引用/)
+  assert.throws(() => story.readArchive(JSON.stringify({ ...project, archiveVersion: 2 }), 'copy'), /版本/)
+})
+
+test('a chapter can draft from its own beats or share an existing milestone', () => {
+  const { project } = riverNovel()
+  assert.equal(story.chapterReadiness(project, { eventIds: [], beat: 'Mira meets the Ferrymaster.' }), 'ready')
+  assert.equal(story.chapterReadiness(project, { eventIds: ['trial'], beat: 'The first attempt fails.' }), 'ready')
+  assert.equal(story.chapterReadiness(project, { eventIds: ['desertion'], beat: 'A rejected version.' }), 'inactive')
+  assert.equal(story.chapterReadiness(project, { eventIds: [], beat: ' ' }), 'empty')
+  const planned = story.milestoneChapters('crossing', [
+    { title: 'Low Water', beat: 'Find the ferry.' },
+    { title: 'The Fare', beat: 'Negotiate with the pilot.' },
+    { title: 'The Crossing', beat: 'Take the ferry to its destination.' },
+  ], 3)
+  assert.equal(planned.length, 3)
+  assert.equal(new Set(planned.map((chapter) => chapter.id)).size, 3)
+  assert.deepEqual(planned.map((chapter) => chapter.eventIds), [['crossing'], ['crossing'], ['crossing']])
+  assert.deepEqual(planned.map((chapter) => chapter.beat), ['Find the ferry.', 'Negotiate with the pilot.', 'Take the ferry to its destination.'])
+  assert.throws(() => story.milestoneChapters('crossing', [{ title: 'No beat' }], 1), /章纲/)
+})
+
+test('saved reviews follow the current revision and changed evidence suspends canon', () => {
+  const { project, captain, quote } = riverNovel()
+  const [later, source] = project.chapters
+  story.saveReview(project, source, [{ label: 'Mira accepts the seal.', tone: 'ok' }], [
+    { entryId: captain.id, eventId: 'trial', field: 'rank', before: 'Pilot', after: 'Captain', quote },
+  ], '2026-12-11', 'model')
+  const [proposal] = project.bible.proposals
+  assert.equal(story.accept(project, proposal, '2026-12-11'), '')
+  assert.equal(story.currentReview(source).items[0].label, 'Mira accepts the seal.')
+  assert.equal(story.currentReview(JSON.parse(JSON.stringify(source))).source, 'model')
+  assert.equal(story.stateAt(project, 'crossing')[0].fields.rank, 'Captain')
+  later.reviewed = true
+  later.stale = false
+  story.replaceBody(project, source, 'The ferrymaster kept the seal.')
+  assert.equal(story.currentReview(source), null)
+  assert.equal(story.stateAt(project, 'crossing')[0].fields.rank, 'Pilot')
+  assert.equal(project.bible.changes.length, 1)
+  assert.equal(later.reviewed, false)
+  assert.equal(later.stale, true)
+})
+
+test('inserting a milestone preserves the existing route and never invents a cause', () => {
+  const { project } = riverNovel()
+  const item = { id: 'lost-map', phase: 'river', day: 5, track: '主线', cause: '', bibleRefs: [] }
+  assert.equal(story.insertEvent(project, item), '')
+  assert.deepEqual(story.mainPath(project), ['oath', 'lost-map', 'trial', 'crossing'])
+  assert.deepEqual(project.events.filter((event) => event.cause).map((item) => item.cause), ['oath', 'oath'])
+  assert.equal(story.insertEvent(project, { ...item, id: 'invalid', day: -1 }), 'phase')
+  assert.equal(story.insertEvent(project, { ...item, id: 'alternate-late', day: 12, track: '候选' }), '')
+  assert.deepEqual(story.mainPath(project), ['oath', 'lost-map', 'trial', 'crossing'])
+})
+
+test('linked faction changes invalidate a chapter that references a scene through its location', () => {
+  const { project, scene } = riverNovel()
+  const faction = story.makeEntry('faction', 'The Boatkeepers')
+  story.entry(project, scene.links.location[0]).links.faction = [faction.id]
+  project.bible.entries.push(faction)
+  story.invalidateEntry(project, faction.id)
+  assert.equal(project.chapters[0].stale, true)
+  assert.equal(project.chapters[1].reviewed, true)
 })

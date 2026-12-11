@@ -68,7 +68,7 @@ struct DraftPhase {
 }
 
 #[derive(Deserialize, Serialize)]
-struct DraftEvent {
+pub(crate) struct DraftEvent {
     title: String,
     summary: String,
     day: Option<u32>,
@@ -177,6 +177,45 @@ struct BibleProposal {
     entries: Vec<Value>,
 }
 
+#[derive(Deserialize)]
+struct PhaseProposal {
+    events: Vec<DraftEvent>,
+}
+
+#[tauri::command]
+pub(crate) async fn propose_phase_events(
+    state: State<'_, Studio>,
+    context: Value,
+    count: usize,
+) -> Result<Vec<DraftEvent>> {
+    propose_phase_using(&provider(&state)?, &context, count).await
+}
+
+async fn propose_phase_using(
+    model: &crate::model::Model,
+    context: &Value,
+    count: usize,
+) -> Result<Vec<DraftEvent>> {
+    check_context(context)?;
+    if !(1..=12).contains(&count) {
+        return Err("每次可补充 1 至 12 个事件。".into());
+    }
+    let proposal: PhaseProposal = model.object(
+        &in_language(r#"Expand only the selected phase of the existing novel. Return {"events":[{"title":"event title","summary":"the action and consequence","day":0,"kind":"setup, clue, turn or payoff","candidate":false,"refs":["existing bible entry ID"]}]}. Return up to the requested number of distinct milestones within the inclusive minimum and maximum story days. Keep existing events and canon intact. Propose meaningful choices, reversals or payoffs. Mark optional alternatives candidate=true. Use actual provided entry IDs and avoid inventing direct causes. Each proposal belongs to the story timeline and should be useful across multiple chapters."#, context["language"].as_str()),
+        &json!({"count":count,"writingContext":context}),
+    ).await?;
+    let mut valid = Vec::new();
+    for item in proposal.events.into_iter().take(count) {
+        field(&item.title, 140, "事件标题")?;
+        field(&item.summary, 3000, "事件描述")?;
+        if item.day.is_some_and(|day| day > 99_999) {
+            return Err("模型给出的事件时间超出可编辑范围。".into());
+        }
+        valid.push(item);
+    }
+    Ok(valid)
+}
+
 #[tauri::command]
 pub(crate) async fn propose_bible(
     state: State<'_, Studio>,
@@ -217,6 +256,8 @@ fn check_context(context: &Value) -> Result<()> {
 pub(crate) struct ChapterBoundary {
     title: String,
     end_after: String,
+    #[serde(default)]
+    beat: String,
 }
 
 #[derive(Deserialize)]
@@ -241,12 +282,13 @@ pub(crate) async fn propose_chapters(
         let context = json!({"brief": brief, "words": words, "events": group});
         check_context(&context)?;
         let plan: ChapterProposal = model.object(
-            &in_language(r#"Group the supplied events into chapters at natural scene breaks, preserving their order. Return {"chapters":[{"title":"chapter title","endAfter":"ID of the last event in this chapter"}]}. The last chapter must cover the last event; never skip or repeat events."#, language.as_deref()),
+            &in_language(r#"Group the supplied events into chapters at natural scene breaks, preserving their order. Return {"chapters":[{"title":"chapter title","beat":"what this chapter specifically dramatizes","endAfter":"ID of the last event in this chapter"}]}. The last chapter must cover the last event; never skip or repeat events. A chapter can cover several milestones."#, language.as_deref()),
             &context,
         ).await?;
         let mut cursor = 0;
-        for part in plan.chapters {
+        for mut part in plan.chapters {
             field(&part.title, 140, "章节标题")?;
+            part.beat = part.beat.chars().take(4000).collect();
             let offset = group[cursor..]
                 .iter()
                 .position(|event| event["id"].as_str() == Some(&part.end_after))
@@ -259,6 +301,49 @@ pub(crate) async fn propose_chapters(
         }
     }
     Ok(boundaries)
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ChapterBeat {
+    title: String,
+    beat: String,
+}
+
+#[derive(Deserialize)]
+struct MilestonePlan {
+    chapters: Vec<ChapterBeat>,
+}
+
+async fn expand_milestone_using(
+    model: &crate::model::Model,
+    context: &Value,
+    count: usize,
+) -> Result<Vec<ChapterBeat>> {
+    check_context(context)?;
+    if !(2..=24).contains(&count) {
+        return Err("每个里程碑可一次规划 2 至 24 章。".into());
+    }
+    let proposal: MilestonePlan = model.object(
+        &in_language(r#"Develop one existing story milestone into the exact chapter count supplied. Return {"chapters":[{"title":"chapter title","beat":"what happens in this installment and why it matters"}]}. All chapters share the existing milestone; do not invent timeline IDs or re-outline the entire novel. Spread setup, complications, decisions and consequences across distinct chapters. Reserve the milestone's outcome for the final chapter. Keep canon at the milestone's story time, honor the user's direction and avoid repeating beats that already appear in adjacent chapters."#, context["language"].as_str()),
+        &json!({"chapterCount":count,"writingContext":context}),
+    ).await?;
+    if proposal.chapters.len() != count {
+        return Err("章纲不完整，请重新规划。".into());
+    }
+    for chapter in &proposal.chapters {
+        field(&chapter.title, 140, "章节标题")?;
+        field(&chapter.beat, 4000, "章纲")?;
+    }
+    Ok(proposal.chapters)
+}
+
+#[tauri::command]
+pub(crate) async fn expand_milestone(
+    state: State<'_, Studio>,
+    context: Value,
+    count: usize,
+) -> Result<Vec<ChapterBeat>> {
+    expand_milestone_using(&provider(&state)?, &context, count).await
 }
 
 #[derive(Deserialize)]
@@ -282,7 +367,7 @@ pub(crate) async fn generate_manuscript(
         }
         let task = tokio::spawn(async move {
             let draft: Manuscript = model.object(
-                &in_language(r#"Write the current chapter. Return {"body":"manuscript"}. Follow the listed reading order, including flashbacks. Keep the event-specific canon and scenes consistent with the state at each event's story time. Treat the previous chapters as reader context, not evidence that later story state applies in a flashback. Cover referenced events and use next events only for setup. Follow the length target, separate paragraphs with blank lines and omit the title and commentary."#, context["language"].as_str()),
+                &in_language(r#"Write the current chapter. Return {"body":"manuscript"}. Use the chapter beat as the scope when provided. A chapter with no event references can be drafted from its beat and continuityCanon alone. Multiple chapters can share a milestone. When milestonePart is provided, develop only this installment and reserve the milestone outcome for the final part. Follow reading order, including flashbacks. Keep the event-specific canon consistent with each event's story time. Use previous chapters as reader context and future events strictly for setup. Follow the length target, separate paragraphs with blank lines and omit title and commentary."#, context["language"].as_str()),
                 &context,
             ).await?;
             field(&draft.body, 100_000, "章节正文")?;
@@ -449,12 +534,12 @@ mod tests {
         time::Duration,
     };
 
-    #[test]
-    fn real_completion_request_produces_a_valid_story_draft() {
+    fn model_fixture(replies: Vec<Value>) -> (Model, std::thread::JoinHandle<Vec<Value>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let responder = std::thread::spawn(move || {
-            for stage in 0..2 {
+            let mut requests = Vec::new();
+            for reply in replies {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(3)))
@@ -480,36 +565,11 @@ mod tests {
                 reader.read_exact(&mut body).unwrap();
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(request["model"], "fixture-model");
-                assert!(request["messages"][0]["content"]
-                    .as_str()
-                    .unwrap()
-                    .contains("English"));
-                assert!(request["messages"][1]["content"]
-                    .as_str()
-                    .unwrap()
-                    .contains("潮汐钟"));
-                let phases = ["入城","寻钟","归岸"].map(|title| json!({
-                "title":title,"events":[{"title": title, "summary":"守钟者留下记号", "day":null}]
-            }));
-                let setup = json!({
-                    "title":"潮痕","genre":"奇幻","brief":"寻找一座走失的钟","setting":"岛城",
-                    "rules":"落潮才能开门","roles":"守钟者",
-                    "entries": [{"key":"bellkeeper","kind":"character","name":"Bellkeeper"}]
-                });
-                if stage == 1 {
-                    assert!(request["messages"][1]["content"]
-                        .as_str()
-                        .unwrap()
-                        .contains("bellkeeper"));
-                }
-                let story = if stage == 0 {
-                    setup
-                } else {
-                    json!({ "phases": phases })
-                };
-                let response = json!({"choices":[{"message":{"content":story.to_string()},"finish_reason":"stop"}]}).to_string();
+                requests.push(request);
+                let response = json!({"choices":[{"message":{"content":reply.to_string()},"finish_reason":"stop"}]}).to_string();
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
             }
+            requests
         });
         let model = Model::new(
             Settings {
@@ -519,6 +579,22 @@ mod tests {
             None,
         )
         .unwrap();
+        (model, responder)
+    }
+
+    #[test]
+    fn real_completion_request_produces_a_valid_story_draft() {
+        let phases = ["入城", "寻钟", "归岸"].map(|title| {
+            json!({
+                "title":title,"events":[{"title": title, "summary":"守钟者留下记号", "day":null}]
+            })
+        });
+        let setup = json!({
+            "title":"潮痕","genre":"奇幻","brief":"寻找一座走失的钟","setting":"岛城",
+            "rules":"落潮才能开门","roles":"守钟者",
+            "entries": [{"key":"bellkeeper","kind":"character","name":"Bellkeeper"}]
+        });
+        let (model, responder) = model_fixture(vec![setup, json!({ "phases": phases })]);
         let result = tauri::async_runtime::block_on(generate_story_using(
             &model,
             "一个走失的潮汐钟",
@@ -529,6 +605,45 @@ mod tests {
         assert_eq!(result.title, "潮痕");
         assert_eq!(result.phases.len(), 3);
         assert_eq!(result.bible[0]["key"], "bellkeeper");
-        responder.join().unwrap();
+        let requests = responder.join().unwrap();
+        assert!(requests[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("English"));
+        assert!(requests[0]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("潮汐钟"));
+        assert!(requests[1]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("bellkeeper"));
+    }
+
+    #[test]
+    fn phase_and_milestone_proposals_keep_the_selected_scope_and_language() {
+        let (model, responder) = model_fixture(vec![
+            json!({"events":[{"title":"The old pier","summary":"Mira loses her route.", "day":3, "refs":["ferry-yard"]}]}),
+            json!({"chapters":[{"title":"The Fare","beat":"Mira negotiates passage."},{"title":"Low Water","beat":"She reaches the opposite bank."}]}),
+        ]);
+        let context = json!({"language":"en","minDay":1,"maxDay":6,"bible":[{"id":"ferry-yard"}],"event":{"id":"tide"}});
+        tauri::async_runtime::block_on(async {
+            let events = propose_phase_using(&model, &context, 1).await.unwrap();
+            let chapters = expand_milestone_using(&model, &context, 2).await.unwrap();
+            assert_eq!(events[0].refs, ["ferry-yard"]);
+            assert_eq!(chapters.len(), 2);
+            assert_eq!(chapters[1].beat, "She reaches the opposite bank.");
+        });
+        let requests = responder.join().unwrap();
+        for request in &requests {
+            assert!(request["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("English"));
+        }
+        assert!(requests[1]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("chapterCount"));
     }
 }
