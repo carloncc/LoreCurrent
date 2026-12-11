@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "序澜",
+  "version": "0.1.0",
+  "identifier": "com.novelstudio.zheye",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{
+      "label": "main",
+      "create": false,
+      "title": "序澜 · LoreCurrent",
+      "width": 1440,
+      "height": 900,
+      "minWidth": 980,
+      "minHeight": 650,
+      "center": true,
+      "backgroundColor": "#eaf6ff",
+      "decorations": false
+    }],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/lorecurrent.ico"]
+  }
+}
