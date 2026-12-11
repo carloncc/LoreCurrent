@@ -16,6 +16,18 @@ API 密钥|API Key
 新建作品|New Novel
 模型设置|Model Settings
 模型名称|Model Name
+模型名称（可手动输入）|Model Name (or Enter Manually)
+可用模型|Available Models
+请选择模型|Choose a Model
+刷新模型列表|Refresh Models
+正在获取模型列表…|Fetching Models…
+填写当前服务的密钥后自动获取，也可以点击刷新。|Enter the key for this service to fetch models automatically, or click Refresh Models.
+服务未返回可用模型。请手动填写模型名称。|The provider returned no available models. Enter the model name manually.
+服务未提供模型列表。请手动填写模型名称。|The provider does not expose a model list. Enter the model name manually.
+服务返回了无法识别的模型列表。请手动填写模型名称。|The provider returned an unrecognized model list. Enter the model name manually.
+模型列表过大。请手动填写模型名称。|The model list is too large. Enter the model name manually.
+获取模型列表超时，请重试。|The model list request timed out. Try again.
+API 密钥格式无效。|The API key format is invalid.
 界面语言|Interface Language
 写作语言|Writing Language
 背景动效|Background Motion

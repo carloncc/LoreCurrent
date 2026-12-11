@@ -83,7 +83,8 @@ fn write_settings(
         .lock()
         .map_err(|_| "暂时无法保存模型设置。")?;
     let saved_settings = state.store.settings()?;
-    let same_endpoint = model::same_endpoint(&settings, &saved_settings)?;
+    model::endpoint(&settings)?;
+    let same_endpoint = model::same_endpoint(&settings.base_url, &saved_settings.base_url)?;
     let previous = model::read_key()?;
     let selected = if clear_key {
         None
@@ -118,22 +119,45 @@ async fn test_model(
     key: Option<String>,
     clear_key: bool,
 ) -> Result<()> {
-    let key = if clear_key {
-        None
-    } else if key.is_some() {
-        key
-    } else {
-        let _guard = state
-            .settings_lock
-            .lock()
-            .map_err(|_| "暂时无法读取模型设置。")?;
-        if model::same_endpoint(&settings, &state.store.settings()?)? {
-            model::read_key()?
-        } else {
-            None
-        }
-    };
+    let key = candidate_key(&state, &settings.base_url, key, clear_key)?;
     model::Model::new(settings, key)?.test().await
+}
+
+fn candidate_key(
+    state: &Studio,
+    base_url: &str,
+    key: Option<String>,
+    clear_key: bool,
+) -> Result<Option<String>> {
+    if clear_key {
+        return Ok(None);
+    }
+    if let Some(value) = key {
+        if value.len() > 2000 || value.trim().is_empty() || value.chars().any(char::is_control) {
+            return Err("API 密钥格式无效。".into());
+        }
+        return Ok(Some(value));
+    }
+    let _guard = state
+        .settings_lock
+        .lock()
+        .map_err(|_| "暂时无法读取模型设置。")?;
+    if model::same_endpoint(base_url, &state.store.settings()?.base_url)? {
+        model::read_key()
+    } else {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn discover_models(
+    state: State<'_, Studio>,
+    base_url: String,
+    key: Option<String>,
+    clear_key: bool,
+) -> Result<Vec<String>> {
+    let key = candidate_key(&state, &base_url, key, clear_key)?;
+    model::list_models(&base_url, key.as_deref()).await
 }
 
 #[tauri::command]
@@ -451,6 +475,7 @@ pub fn run() {
             read_settings,
             write_settings,
             test_model,
+            discover_models,
             propose_world,
             save_world,
             generate_plan,

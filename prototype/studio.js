@@ -1393,28 +1393,106 @@
       modelConfigured = Boolean(config.baseUrl && config.model);
       showDialog("模型设置", `<form class="stack" data-form="model">
         ${textField("baseUrl", "OpenAI 兼容服务地址", config.baseUrl, { required: true })}
-        ${textField("model", "模型名称", config.model, { required: true })}
         <label class="field"><span>API 密钥</span><input name="key" type="password" autocomplete="off" maxlength="2000" placeholder="${config.hasKey ? "已存储，留空沿用" : "本机无密钥服务可留空"}"></label>
         ${config.hasKey ? '<label class="hint"><input name="clearKey" type="checkbox"> 清除已存储的密钥</label>' : ""}
+        <div class="model-discovery">
+          <label class="field"><span>可用模型</span><select id="provider-models" disabled>${option("", t("请选择模型"), "")}</select></label>
+          <button id="refresh-models" class="tool" type="button">刷新模型列表</button>
+        </div>
+        <p id="model-list-note" class="hint" role="status"></p>
+        ${textField("model", "模型名称（可手动输入）", config.model, { required: true })}
         <p class="hint">模型请求会将相关设定或正文发送给所配置的服务。密钥存放在 Windows 凭据管理器。</p>
         <p id="connection-note" class="status" role="status"></p>
         <div class="toolbar"><button class="tool" type="submit" value="test">测试连接</button>${submit("保存模型设置")}</div>
       </form>`);
+      wireModelPicker($('[data-form="model"]', dialog), config.baseUrl);
     } catch (error) {
       notify(displayError(error));
     }
+  }
+
+  function wireModelPicker(form, savedUrl) {
+    const url = $('[name="baseUrl"]', form);
+    const secret = $('[name="key"]', form);
+    const clearKey = $('[name="clearKey"]', form);
+    const input = $('[name="model"]', form);
+    const select = $("#provider-models", form);
+    const refresh = $("#refresh-models", form);
+    const note = $("#model-list-note", form);
+    let revision = 0;
+    let timer;
+    let keyAddress = url.value.trim();
+    const active = (request) => revision === request && form.isConnected && dialog.open;
+    const placeholder = () => option("", t("请选择模型"), "");
+    const sync = () => { select.value = [...select.options].some((item) => item.value === input.value.trim()) ? input.value.trim() : ""; };
+
+    function clearList() {
+      revision++;
+      clearTimeout(timer);
+      select.disabled = true;
+      select.innerHTML = placeholder();
+      refresh.disabled = false;
+      note.textContent = "";
+    }
+
+    async function fetchModels() {
+      clearList();
+      const request = revision;
+      const baseUrl = url.value.trim();
+      if (!active(request) || !baseUrl) return;
+      const key = secret.value.trim() || null;
+      refresh.disabled = true;
+      note.textContent = t("正在获取模型列表…");
+      try {
+        const models = await native.invoke("discover_models", { baseUrl, key, clearKey: Boolean(clearKey?.checked) });
+        if (!active(request)) return;
+        select.innerHTML = placeholder() + models.map((model) => option(model, model)).join("");
+        select.disabled = models.length === 0;
+        sync();
+        note.textContent = models.length
+          ? local(`已获取 ${formatCount(models.length)} 个模型。`, `Found ${formatCount(models.length)} models.`)
+          : t("服务未返回可用模型。请手动填写模型名称。");
+      } catch (error) {
+        if (active(request)) note.textContent = displayError(error);
+      } finally {
+        if (active(request)) refresh.disabled = false;
+      }
+    }
+
+    function schedule(event) {
+      clearList();
+      const baseUrl = url.value.trim();
+      if (event?.target === secret) keyAddress = baseUrl;
+      if (!baseUrl) return;
+      const hasTypedKey = Boolean(secret.value.trim()) && !clearKey?.checked;
+      const localService = /^https?:\/\/(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?=[:/]|$)/i.test(baseUrl);
+      if (hasTypedKey ? keyAddress !== baseUrl : baseUrl !== savedUrl && !localService) {
+        note.textContent = t("填写当前服务的密钥后自动获取，也可以点击刷新。");
+        return;
+      }
+      timer = setTimeout(fetchModels, 650);
+    }
+
+    url.addEventListener("input", schedule);
+    secret.addEventListener("input", schedule);
+    clearKey?.addEventListener("change", schedule);
+    input.addEventListener("input", sync);
+    refresh.addEventListener("click", () => { if (url.reportValidity()) void fetchModels(); });
+    select.addEventListener("change", () => { if (select.value) input.value = select.value; });
+    dialog.addEventListener("close", () => { clearList(); secret.value = ""; }, { once: true });
+    if (url.value.trim()) void fetchModels();
   }
 
   async function updateModel(form, data, testing) {
     const buttons = [...form.querySelectorAll('button[type="submit"]')];
     const note = $("#connection-note", form);
     for (const button of buttons) button.disabled = true;
-    note.textContent = testing ? "正在测试连接…" : "正在保存…";
+    note.textContent = t(testing ? "正在测试连接…" : "正在保存…");
     const settings = { baseUrl: String(data.get("baseUrl")).trim(), model: String(data.get("model")).trim() };
     const key = String(data.get("key") || "").trim() || null;
     try {
       await native.invoke(testing ? "test_model" : "write_settings", { settings, key, clearKey: data.has("clearKey") });
-      if (testing) note.textContent = "连接成功。";
+      if (testing) note.textContent = t("连接成功。");
       else {
         modelConfigured = true;
         if (route === "home") status.textContent = "";

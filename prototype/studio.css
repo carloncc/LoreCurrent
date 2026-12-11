@@ -604,3 +604,6 @@ body[data-studio] .top-button:hover { background: var(--wash); }
   .bible-layout { grid-template-columns: minmax(0, 1fr); }
   #bible-list { max-height: 230px; }
 }
+.model-discovery { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+#model-list-note { margin: 0; }
+#model-list-note:empty { display: none; }

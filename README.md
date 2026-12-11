@@ -19,6 +19,8 @@ The interface supports Simplified Chinese and English. Each novel has a separate
 
 The application stores projects in `com.novelstudio.zheye/studio.sqlite3` under your Windows application-data directory and migrates eligible work from earlier versions. AI requests send the relevant project context to the provider configured in Model Settings. API keys are stored in Windows Credential Manager.
 
+In Model Settings, enter the API address and key to load the provider's available models. Pick a model from the dropdown, or enter its ID manually if the provider has no model list. Test the connection before saving. [Model list API reference](https://developers.openai.com/api/reference/resources/models/methods/list)
+
 ## Development
 
 Use Windows x64, Node.js 22 or later, the Rust MSVC toolchain, Visual Studio Build Tools, and the WebView2 Runtime.

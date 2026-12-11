@@ -1,11 +1,13 @@
 use crate::{store::Settings, story::*};
-use reqwest::{Client, Url};
+use reqwest::{Client, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 
 const SERVICE: &str = "com.novelstudio.zheye";
 const ACCOUNT: &str = "text-model";
+const COMPLETIONS: &str = "/chat/completions";
+const MODELS: &str = "/models";
 
 fn credential() -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, ACCOUNT).map_err(|_| "无法打开 Windows 凭据管理器。".into())
@@ -43,7 +45,11 @@ pub fn endpoint(settings: &Settings) -> Result<Url> {
     if settings.model.trim().is_empty() || settings.model.chars().count() > 160 {
         return Err("请先在模型设置中填写文本模型名称。".into());
     }
-    let mut url = Url::parse(settings.base_url.trim())
+    api_endpoint(&settings.base_url, COMPLETIONS)
+}
+
+fn api_endpoint(base_url: &str, operation: &str) -> Result<Url> {
+    let mut url = Url::parse(base_url.trim())
         .map_err(|_| "请填写有效的模型服务地址，例如 https://api.example.com/v1。")?;
     let loopback = url.host_str().is_some_and(|host| {
         host.eq_ignore_ascii_case("localhost")
@@ -62,31 +68,93 @@ pub fn endpoint(settings: &Settings) -> Result<Url> {
         return Err("模型服务请使用 HTTPS。本机模型可使用 http://127.0.0.1 地址。".into());
     }
     let path = url.path().trim_end_matches('/');
-    let path = if path.ends_with("/chat/completions") {
-        path.to_owned()
-    } else if path.is_empty() {
-        "/v1/chat/completions".into()
-    } else {
-        format!("{path}/chat/completions")
-    };
-    url.set_path(&path);
+    let prefix = path
+        .strip_suffix(COMPLETIONS)
+        .or_else(|| path.strip_suffix(MODELS))
+        .unwrap_or(path);
+    let prefix = if path.is_empty() { "/v1" } else { prefix };
+    url.set_path(&format!("{prefix}{operation}"));
     Ok(url)
 }
 
-pub fn same_endpoint(current: &Settings, saved: &Settings) -> Result<bool> {
-    let current = endpoint(current)?;
-    Ok(endpoint(saved).is_ok_and(|previous| previous == current))
+pub fn same_endpoint(current: &str, saved: &str) -> Result<bool> {
+    let current = api_endpoint(current, COMPLETIONS)?;
+    Ok(api_endpoint(saved, COMPLETIONS).is_ok_and(|previous| previous == current))
+}
+
+fn client(timeout: u64) -> Result<Client> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(timeout))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "无法初始化模型连接。".into())
+}
+
+fn status_error(status: StatusCode) -> String {
+    match status.as_u16() {
+        401 | 403 => "模型拒绝访问。请检查 API 密钥与模型权限。".into(),
+        404 => "找不到接口或模型。请检查 API 地址和模型名。".into(),
+        429 => "模型服务请求过多。稍后可以继续。".into(),
+        code => format!("模型服务返回 HTTP {code}。请检查连接设置后重试。"),
+    }
+}
+
+pub(crate) async fn list_models(base_url: &str, key: Option<&str>) -> Result<Vec<String>> {
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    let mut request = client(20)?.get(api_endpoint(base_url, MODELS)?);
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    let request_error = |error: reqwest::Error| {
+        if error.is_timeout() {
+            "获取模型列表超时，请重试。"
+        } else {
+            "无法连接模型服务。请检查地址和网络。"
+        }
+    };
+    let mut response = request.send().await.map_err(request_error)?;
+    let status = response.status();
+    if matches!(status.as_u16(), 404 | 405 | 501) {
+        return Err("服务未提供模型列表。请手动填写模型名称。".into());
+    }
+    if !status.is_success() {
+        return Err(status_error(status));
+    }
+    let too_large = "模型列表过大。请手动填写模型名称。";
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_BYTES as u64)
+    {
+        return Err(too_large.into());
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(request_error)? {
+        if data.len() + chunk.len() > MAX_BYTES {
+            return Err(too_large.into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let invalid = "服务返回了无法识别的模型列表。请手动填写模型名称。";
+    let value: Value = serde_json::from_slice(&data).map_err(|_| invalid)?;
+    let entries = value["data"].as_array().ok_or(invalid)?;
+    let models: std::collections::BTreeSet<_> = entries
+        .iter()
+        .filter_map(|entry| entry["id"].as_str())
+        .filter(|id| {
+            !id.trim().is_empty()
+                && id.trim() == *id
+                && id.chars().count() <= 160
+                && !id.chars().any(char::is_control)
+        })
+        .collect();
+    Ok(models.into_iter().map(str::to_owned).collect())
 }
 
 impl Model {
     pub fn new(settings: Settings, key: Option<String>) -> Result<Self> {
         let endpoint = endpoint(&settings)?;
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(180))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| "无法初始化模型连接。")?;
+        let client = client(180)?;
         Ok(Self {
             client,
             endpoint,
@@ -121,12 +189,7 @@ impl Model {
                 continue;
             }
             if !status.is_success() {
-                return Err(match status.as_u16() {
-                    401 | 403 => "模型拒绝访问。请检查 API 密钥与模型权限。".into(),
-                    404 => "找不到接口或模型。请检查 API 地址和模型名。".into(),
-                    429 => "模型服务请求过多。稍后可以继续。".into(),
-                    code => format!("模型服务返回 HTTP {code}。请检查连接设置后重试。"),
-                });
+                return Err(status_error(status));
             }
             let reply: Value = response
                 .json()
@@ -360,6 +423,10 @@ struct Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
 
     #[test]
     fn timeline_model_builds_branch_graph_before_chapters_exist() {
@@ -379,15 +446,56 @@ mod tests {
             model: "test".into(),
         };
         let saved = model_at("https://example.com/v1");
-        assert!(same_endpoint(
-            &model_at("https://example.com/v1/chat/completions/"),
-            &saved
-        )
-        .unwrap());
-        assert!(!same_endpoint(&model_at("https://example.com/other/v1"), &saved).unwrap());
-        assert!(!same_endpoint(&model_at("https://other.example.com/v1"), &saved).unwrap());
+        assert!(
+            same_endpoint("https://example.com/v1/chat/completions/", &saved.base_url).unwrap()
+        );
+        assert!(!same_endpoint("https://example.com/other/v1", &saved.base_url).unwrap());
+        assert!(!same_endpoint("https://other.example.com/v1", &saved.base_url).unwrap());
         assert!(endpoint(&model_at("http://example.com/v1")).is_err());
         assert!(endpoint(&model_at("https://secret@example.com/v1")).is_err());
         assert!(endpoint(&model_at("http://127.0.0.1:9000/v1")).is_ok());
+        assert!(same_endpoint("https://example.com/v1/models", &saved.base_url,).unwrap());
+        assert!(endpoint(&Settings {
+            base_url: saved.base_url.clone(),
+            model: "".into()
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn discovers_models_without_a_selected_model_and_preserves_the_api_prefix() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim_end(), "GET /openai/v1/models HTTP/1.1");
+            let mut authorized = false;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if line.to_ascii_lowercase().starts_with("authorization:") {
+                    authorized = line.trim_end().ends_with("Bearer fixture-key");
+                }
+            }
+            assert!(authorized);
+            let body = r#"{"data":[{"id":"writer-b"},{"id":"writer-a"},{"id":"writer-b"},{"id":12},{"id":""}]}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let models = tauri::async_runtime::block_on(list_models(
+            &format!("http://{address}/openai/v1/chat/completions/"),
+            Some("fixture-key"),
+        ))
+        .unwrap();
+        assert_eq!(models, ["writer-a", "writer-b"]);
+        server.join().unwrap();
     }
 }
