@@ -383,10 +383,47 @@
     return { entries: prepared.map(({ item }) => item), byKey };
   }
 
-  function chapterReadiness(p, chapter) {
-    if (chapter.eventIds.some((key) => event(p, key)?.track !== "主线")) return "inactive";
+  function chapterReadiness(p, chapter, active) {
+    if (chapter.eventIds.some((key) => active ? !active.has(key) : event(p, key)?.track !== "主线")) return "inactive";
     return chapter.eventIds.length || chapter.beat?.trim() ? "ready" : "empty";
   }
+
+  function draftableChapters(p, chapters) {
+    const waiting = new Set(p.queue.filter((job) => ["queued", "running"].includes(job.status)).map((job) => job.chapterId));
+    const active = new Set(p.events.filter((item) => item.track === "主线").map((item) => item.id));
+    return chapters.filter((chapter) => !waiting.has(chapter.id) && chapterReadiness(p, chapter, active) === "ready");
+  }
+
+  function unwrittenDrafts(p) {
+    return draftableChapters(p, p.chapters.filter((chapter) => !chapter.body.trim()));
+  }
+
+  function nextDraft(projects) {
+    for (const owner of projects) {
+      if (owner.queuePaused) continue;
+      const job = owner.queue.find((item) => item.status === "queued");
+      if (job) return { owner, job };
+    }
+    return null;
+  }
+
+  function cancelWaitingDrafts(p) {
+    let canceled = 0;
+    for (const job of p.queue) {
+      if (job.status !== "queued") continue;
+      job.status = "stopped";
+      canceled++;
+    }
+    return canceled;
+  }
+
+  const searchText = (text) => String(text ?? "").normalize("NFKC").toLowerCase();
+  const searchTerms = (query) => searchText(query).split(/\s+/).filter(Boolean);
+  const matchesSearch = (terms, ...fields) => {
+    if (!terms.length) return true;
+    const text = searchText(fields.join(" "));
+    return terms.every((term) => text.includes(term));
+  };
 
   function milestoneChapters(eventId, parts, count) {
     if (!Array.isArray(parts) || parts.length !== count || parts.some((part) =>
@@ -465,6 +502,7 @@
       throw new Error("这份备份需要更新版本的 LoreCurrent。");
     }
     if (!["title", "genre", "premise", "brief", "roles", "rules", "setting"].every((key) => optionalText(p[key])) ||
+      (p.queuePaused !== undefined && typeof p.queuePaused !== "boolean") ||
       (p.language !== undefined && !["zh-CN", "en"].includes(p.language)) ||
       (p.chapterWords !== undefined && (!Number.isInteger(p.chapterWords) || p.chapterWords < 200 || p.chapterWords > 20_000)) ||
       (p.targetLength !== undefined && (!Number.isInteger(p.targetLength) || p.targetLength < 200 || p.targetLength > 20_000_000))) badArchive();
@@ -514,5 +552,5 @@
     return normalize(p);
   }
 
-  Object.assign(globalThis, { loreStory: { ROOT, categories, linkKinds, compare, ordered, entry, makeEdge, makeEntry, normalize, mainPath, sync, connectionError, routePreview, affectedByRoute, phaseWindow, insertEvent, invalidate, invalidateEvents, associations, invalidateEntry, scenesAt, stateAt, contextAt, proposalsFromReview, proposalError, accept, materialize, chapterReadiness, milestoneChapters, readArchive, hasEvidence, revalidateEvidence, replaceBody, saveReview, currentReview } });
+  Object.assign(globalThis, { loreStory: { ROOT, categories, linkKinds, compare, ordered, entry, makeEdge, makeEntry, normalize, mainPath, sync, connectionError, routePreview, affectedByRoute, phaseWindow, insertEvent, invalidate, invalidateEvents, associations, invalidateEntry, scenesAt, stateAt, contextAt, proposalsFromReview, proposalError, accept, materialize, chapterReadiness, milestoneChapters, readArchive, hasEvidence, revalidateEvidence, replaceBody, saveReview, currentReview, draftableChapters, unwrittenDrafts, nextDraft, cancelWaitingDrafts, searchTerms, matchesSearch } });
 })();

@@ -114,6 +114,9 @@
   let selectedChapter = "";
   let timelinePhase = "all";
   let timelineTrack = "all";
+  let eventQuery = "";
+  let chapterQuery = "";
+  let chapterFilter = "all";
   let noticeTimer;
   let storageWarning = false;
   let saveTimer;
@@ -130,7 +133,7 @@
   let bibleQuery = "";
   let bibleArchived = false;
   let bibleEditing = false;
-  let bibleDirty = false;
+  let dirtyForm = "";
   let bibleBusy = false;
   let bibleOffer = null;
   let branchOffer = null;
@@ -279,18 +282,21 @@
         ${sectionMark ? `<span class="section-mark">${artwork(sectionMark)}</span>` : ""}
         <div>${crumb ? `<p class="crumb">${html(t(crumb))}</p>` : ""}<h1 tabindex="-1">${html(title === project()?.title ? title : t(title))}</h1><p class="subtitle">${html(t(description))}</p></div>
       </div>
-      ${actions ? `<div class="toolbar">${actions}</div>` : ""}
+      ${actions ? `<div class="toolbar"><span id="unsaved-note" class="hint" role="status" hidden>${t("有未保存的编辑")}</span>${actions}</div>` : ""}
     </header>`;
   }
 
   function openProject(id, destination = "overview") {
-    if (!discardBibleEdits()) return;
+    if (!confirmDiscardEdits()) return;
     state.active = id;
     selectedEvent = "";
     editingEvent = "";
     selectedChapter = "";
     timelinePhase = "all";
     timelineTrack = "all";
+    eventQuery = "";
+    chapterQuery = "";
+    chapterFilter = "all";
     bibleSelected = "";
     bibleQuery = "";
     persist();
@@ -298,7 +304,7 @@
   }
 
   function navigate(next) {
-    if (!discardBibleEdits()) return;
+    if (!confirmDiscardEdits()) return false;
     clearTimeout(noticeTimer);
     $("#studio-notice").hidden = true;
     route = next;
@@ -311,9 +317,11 @@
     render();
     window.scrollTo(0, 0);
     if (next !== "home") $("h1", view)?.focus({ preventScroll: true });
+    return true;
   }
 
   function render() {
+    if (dirtyForm) return;
     canvasCleanup?.();
     canvasCleanup = undefined;
     const p = project();
@@ -484,9 +492,15 @@
       (!query || [entry.name, entry.summary, ...Object.values(entry.fields)].join(" ").toLowerCase().includes(query));
   };
 
-  function discardBibleEdits() {
-    if (bibleDirty && !globalThis.confirm(t("放弃尚未保存的设定编辑？"))) return false;
-    bibleDirty = false;
+  function setDirtyForm(name = "") {
+    dirtyForm = name;
+    const note = $("#unsaved-note", view);
+    if (note) note.hidden = !name;
+  }
+
+  function confirmDiscardEdits() {
+    if (dirtyForm && !globalThis.confirm(t("有未保存的编辑。要放弃并继续吗？"))) return false;
+    setDirtyForm();
     return true;
   }
 
@@ -564,7 +578,7 @@
   }
 
   async function proposeBible(p, kind) {
-    if (bibleBusy || !discardBibleEdits()) return;
+    if (bibleBusy || !confirmDiscardEdits()) return;
     if (!native || !modelConfigured) return notify("请在模型设置中配置 AI 服务后再生成。");
     bibleBusy = true;
     bibleEditing = false;
@@ -597,7 +611,7 @@
   function timelineCanvas(p) {
     const active = getEvent(p, selectedEvent) ?? getEvent(p, S.mainPath(p)[0]) ?? orderedEvents(p)[0];
     if (active) selectedEvent = active.id;
-    return head("整书时间线", "拖动事件整理全书结构，连接故事路线或直接因果。", timelineActions("canvas"))
+    return head("整书时间线", "拖动事件整理全书结构，连接故事路线或直接因果。", timelineActions("canvas")) + timelineSearch(p)
       + `<div class="timeline-layout graph-layout">
         <section class="card canvas-board">
           <div class="canvas-toolbar">
@@ -650,11 +664,17 @@
       nodes, edges, kind: edgeKind, viewport: viewports.get(p.id), focus,
       labels: { canvas: t("整书时间线"), fit: t("适应画布"), zoomIn: t("放大"), zoomOut: t("缩小") },
       onViewport: (viewport) => viewports.set(p.id, { ...viewport }),
-      onPick: (key) => { selectedEvent = key; editingEvent = ""; render(); },
+      onPick: (key) => {
+        if (!confirmDiscardEdits()) return;
+        selectedEvent = key;
+        editingEvent = "";
+        render();
+      },
       onLinkPick: (key) => showEdge(p, key),
       onLink: (from, to) => {
         const problem = S.connectionError(p, from, to, edgeKind);
         if (problem) return notify(graphError(problem));
+        if (!confirmDiscardEdits()) return;
         p.graph.edges.push(S.makeEdge(from, to, edgeKind));
         if (edgeKind === "cause") S.invalidateEvents(p, [to]);
         S.sync(p);
@@ -668,6 +688,45 @@
         persist(p);
       },
     });
+  }
+
+  function matchingEvents(p) {
+    const terms = S.searchTerms(eventQuery);
+    if (!terms.length) return [];
+    const phaseTitles = new Map(p.phases.map((phase) => [phase.id, phase.title]));
+    return orderedEvents(p).filter((event) => S.matchesSearch(terms, event.title, event.summary, phaseTitles.get(event.phase), dayText(event.day)));
+  }
+
+  function timelineHits(p) {
+    const matches = matchingEvents(p);
+    if (!matches.length) return empty("没有符合搜索条件的事件。");
+    return matches.slice(0, 12).map((item) =>
+      `<button class="search-result" type="button" data-action="reveal-event" data-id="${html(item.id)}">
+        <strong>${html(item.title)}</strong><small>${dayText(item.day)} · ${html(phaseName(p, item.phase))}</small></button>`).join("")
+      + (matches.length > 12 ? `<p class="hint">${t("可输入更多关键字缩小范围。")}</p>` : "");
+  }
+
+  function timelineSearch(p) {
+    const searching = Boolean(eventQuery.trim());
+    return `<form class="timeline-search" data-form="event-search">
+      <label class="sr-only" for="event-search">${t("搜索事件")}</label>
+      <input class="bible-search" id="event-search" type="search" value="${html(eventQuery)}" autocomplete="off" aria-controls="event-results" placeholder="${t("按事件标题、描述或阶段查找")}">
+      <div class="card timeline-results" id="event-results" role="region" aria-label="${t("事件搜索结果")}"${searching ? "" : " hidden"}>${searching ? timelineHits(p) : ""}</div>
+    </form>`;
+  }
+
+  function revealEvent(p, id) {
+    if (!getEvent(p, id) || !confirmDiscardEdits()) return;
+    selectedEvent = canvasFocus = id;
+    editingEvent = "";
+    timelinePhase = timelineTrack = "all";
+    eventQuery = "";
+    if (route === "timeline") {
+      render();
+      $('.event-row[aria-current="true"]', view)?.focus();
+    } else {
+      navigate("timeline");
+    }
   }
 
   function showEdge(p, key) {
@@ -707,7 +766,7 @@
     const active = shown.find((entry) => entry.id === selectedEvent) ?? shown[0];
     if (active) selectedEvent = active.id;
     const mainCount = events.filter((event) => event.track === "主线").length;
-    return head("整书时间线", "按故事发生顺序梳理阶段、事件和因果。", timelineActions("list"))
+    return head("整书时间线", "按故事发生顺序梳理阶段、事件和因果。", timelineActions("list")) + timelineSearch(p)
       + `<div class="timeline-layout">
         <section class="card event-board" aria-label="时间线事件">
       <div class="phase-picker">
@@ -804,6 +863,36 @@
       <span class="chapter-index">${String(index + 1).padStart(2, "0")}</span><strong>${html(chapter.title)}</strong></button>`;
   }
 
+  const chapterFilters = [
+    ["all", "全部"], ["empty", "待生成"], ["draft", "有正文"], ["stale", "待复核"], ["approved", "已审阅"],
+  ];
+
+  function chapterRows(p, current) {
+    const terms = S.searchTerms(chapterQuery);
+    return p.chapters.map((entry, index) => {
+      if (chapterFilter !== "all") {
+        const stage = entry.stale ? "stale" : entry.reviewed ? "approved" : entry.body.trim() ? "draft" : "empty";
+        if (chapterFilter !== stage) return "";
+      }
+      if (!S.matchesSearch(terms, String(index + 1).padStart(2, "0"), entry.title, entry.beat)) return "";
+      return `<div class="item-line chapter-line">
+        ${chapterTitle(entry, index, current === entry.id)}
+        <div class="toolbar">
+          ${action("chapter-up", "", { id: entry.id, style: "compact quiet", symbol: "up", label: "上移 " + entry.title, disabled: index === 0 })}
+          ${action("chapter-down", "", { id: entry.id, style: "compact quiet", symbol: "down", label: "下移 " + entry.title, disabled: index === p.chapters.length - 1 })}
+        </div></div>`;
+    }).join("") || empty(p.chapters.length ? "没有符合筛选条件的章节。" : "先新增一章，再从时间线选择要讲述的事件。");
+  }
+
+  function updateChapterRows() {
+    const p = project();
+    const rows = $("#chapter-outline-rows", view);
+    if (rows) {
+      rows.innerHTML = chapterRows(p, activeChapter(p)?.id);
+      rows.scrollLeft = 0;
+    }
+  }
+
   function chapters(p) {
     const chapter = activeChapter(p);
     const main = orderedEvents(p).filter((event) => event.track === "主线" || chapter?.eventIds.includes(event.id));
@@ -813,14 +902,14 @@
       + action("batch-draft", "生成未写章节")
       + action("new-chapter", "新增章节", { style: "primary", symbol: "plus" }))
       + `<div class="chapters-layout">
-        <section class="card chapter-outline"><div class="card-title"><h2>章节目录</h2>${uiChip(`${p.chapters.length} 章`)}</div><div class="status-list">
-          ${p.chapters.map((entry, index) => `<div class="item-line chapter-line">
-            ${chapterTitle(entry, index, chapter?.id === entry.id)}
-            <div class="toolbar">
-              ${action("chapter-up", "", { id: entry.id, style: "compact quiet", symbol: "up", label: "上移 " + entry.title, disabled: index === 0 })}
-              ${action("chapter-down", "", { id: entry.id, style: "compact quiet", symbol: "down", label: "下移 " + entry.title, disabled: index === p.chapters.length - 1 })}
-            </div></div>`).join("") || empty("先新增一章，再从时间线选择要讲述的事件。")}
-        </div></section>
+        <section class="card chapter-outline"><div class="card-title"><h2>章节目录 ${uiChip(`${p.chapters.length} 章`)}</h2>
+          <div class="chapter-filters">
+            <input class="bible-search" id="chapter-search" type="search" aria-label="${t("搜索章节")}" placeholder="${t("按章号、标题或章纲查找")}" value="${html(chapterQuery)}">
+            <select class="tool compact" id="chapter-filter" aria-label="${t("章节状态")}" >
+              ${chapterFilters.map(([value, label]) => option(value, t(label), chapterFilter)).join("")}
+            </select>
+          </div>
+        </div><div class="status-list" id="chapter-outline-rows">${chapterRows(p, chapter?.id)}</div></section>
         ${chapter ? `<form class="card chapter-work" data-form="chapter" data-id="${html(chapter.id)}">
           <section class="chapter-sequence" aria-label="章节详情">
             <div class="card-title"><h2>章节详情</h2>${uiChip(`${chapter.eventIds.length} 个事件引用`)}${chapter.stale ? uiChip("待复核", "candidate") : ""}</div>
@@ -849,10 +938,14 @@
 
   function queue(p) {
     const counts = ["running", "queued", "done", "failed", "stopped"].map((kind) => ({ kind, count: p.queue.filter((job) => job.status === kind).length }));
-    return head("生成任务", "跟踪章节初稿的生成与交付。", p.queue.length ? nav("chapters", "返回章节编排", "", "chapters") : "")
+    return head("生成任务", "跟踪章节初稿的生成与交付。",
+      nav("chapters", "返回章节编排", "", "chapters")
+      + action("toggle-queue", p.queuePaused ? "继续队列" : "暂停队列", { style: p.queuePaused ? "primary" : "" })
+      + action("cancel-waiting", "取消待生成任务", { disabled: !counts[1].count, style: "quiet" }))
       + `<div class="queue-layout">
       <dl class="queue-counts" aria-label="生成任务状态">${counts.map(({ kind, count }) => `<div class="card"><dt><i data-kind="${kind}"></i>${statusLabel[kind]}</dt><dd>${count}</dd></div>`).join("")}</dl>
-      <section class="card"><div class="card-title"><h2>章节生成队列</h2>${uiChip(localDraft(p) ? (native ? "离线模板" : "本地模拟") : "AI 生成")}</div>
+      <section class="card"><div class="card-title"><h2>章节生成队列</h2>${p.queuePaused ? uiChip("队列已暂停", "candidate") : uiChip(localDraft(p) ? (native ? "离线模板" : "本地模拟") : "AI 生成")}</div>
+      ${p.queuePaused ? `<p class="hint paused-queue-note">${t(counts[0].count ? "当前任务会完成，后续任务等待继续。" : "等待中的任务会在继续队列后生成。")}</p>` : ""}
       <div class="status-list">
         ${[...p.queue].reverse().map((job) => {
           const chapter = getChapter(p, job.chapterId);
@@ -1094,17 +1187,19 @@
   }
 
   function addTasks(p, chapters) {
-    const waiting = new Set(p.queue.filter((task) => ["queued", "running"].includes(task.status)).map((task) => task.chapterId));
-    const batch = chapters.filter((chapter) => writableChapter(p, chapter) && !waiting.has(chapter.id));
+    const batch = S.draftableChapters(p, chapters);
     if (!batch.length) {
-      if (chapters.some((chapter) => chapter.eventIds.length && !writableChapter(p, chapter))) return notify("请先调整章节中的非主线事件。");
-      if (chapters.some((chapter) => waiting.has(chapter.id))) navigate("queue");
-      return notify("请选择已写章纲或关联主线事件、且尚未排队的章节。");
+      if (chapters.some((chapter) => chapter.eventIds.length && !writableChapter(p, chapter))) notify("请先调整章节中的非主线事件。");
+      else {
+        if (chapters.some((chapter) => p.queue.some((job) => job.chapterId === chapter.id && ["queued", "running"].includes(job.status)))) navigate("queue");
+        notify("请选择已写章纲或关联主线事件、且尚未排队的章节。");
+      }
+      return false;
     }
     if (!localDraft(p) && !modelConfigured) {
       notify("请在模型设置中配置 AI 服务后再生成。");
       void openModelSettings();
-      return;
+      return false;
     }
     for (const chapter of batch) {
       delete chapter.provisional;
@@ -1113,6 +1208,25 @@
     persist(p);
     navigate("queue");
     runQueue();
+    return true;
+  }
+
+  const selectedBatchText = (count) => local(`已选 ${formatCount(count)} 章`, `${formatCount(count)} selected`);
+
+  function offerBatch(p) {
+    const batch = S.unwrittenDrafts(p);
+    if (!batch.length) return notify("没有可以入队的未写章节。");
+    const numbers = new Map(p.chapters.map((chapter, index) => [chapter.id, index + 1]));
+    showDialog("选择要生成的章节", `<form class="stack" data-form="batch-queue" data-id="${html(p.id)}">
+      <div class="toolbar batch-toolbar">
+        <label class="inline-check"><input id="batch-all" type="checkbox" checked> ${t("全选")}</label>
+        <span class="hint" id="batch-count" role="status">${selectedBatchText(batch.length)}</span>
+      </div>
+      <div class="batch-choices">
+        ${batch.map((chapter) => `<label><input type="checkbox" name="chapters" value="${html(chapter.id)}" checked>
+          <span><strong>${html(t(`第 ${numbers.get(chapter.id)} 章`))} · ${html(chapter.title)}</strong>
+          ${chapter.beat ? `<small>${html(chapter.beat)}</small>` : ""}</span></label>`).join("")}
+      </div><p class="status" id="batch-feedback" role="status"></p><div class="toolbar">${submit("加入生成队列")}</div></form>`);
   }
 
   function buildDraft(p, chapter) {
@@ -1179,11 +1293,12 @@
 
   async function runQueue() {
     if (scheduledTask) return;
-    const owner = state.projects.find((entry) => entry.queue.some((job) => job.status === "queued"));
-    const job = owner?.queue.find((entry) => entry.status === "queued");
-    if (!owner || !job) return;
+    const next = S.nextDraft(state.projects);
+    if (!next) return;
+    const { owner, job } = next;
+    const remote = !localDraft(owner);
     const requestId = uid();
-    scheduledTask = { id: job.id, requestId };
+    scheduledTask = { id: job.id, projectId: owner.id, remote, requestId };
     job.status = "running";
     persist(owner);
     if (route === "queue" && owner.id === project().id) render();
@@ -1194,9 +1309,9 @@
         ? "请先调整章节中的非主线事件。" : "请先写章纲或关联主线事件。");
       const context = chapterContext(owner, chapter);
       const serialized = JSON.stringify(context);
-      const output = localDraft(owner)
-        ? await new Promise((resolve) => setTimeout(() => resolve(buildDraft(owner, chapter)), 700))
-        : await native.invoke("generate_manuscript", { requestId, context });
+      const output = remote
+        ? await native.invoke("generate_manuscript", { requestId, context })
+        : await new Promise((resolve) => setTimeout(() => resolve(buildDraft(owner, chapter)), 700));
       if (scheduledTask?.requestId !== requestId || job.status !== "running") return;
       const fingerprint = await contextFingerprint(serialized);
       if (scheduledTask?.requestId !== requestId || job.status !== "running") return;
@@ -1377,6 +1492,7 @@
       if (referencesChanged) S.revalidateEvidence(p, chapter, prior);
       delete chapter.provisional;
     }
+    setDirtyForm();
     return true;
   }
 
@@ -1701,6 +1817,29 @@
     const data = new FormData(form);
     const value = (key) => String(data.get(key) ?? "").trim();
     switch (form.dataset.form) {
+      case "event-search": {
+        const match = matchingEvents(p)[0];
+        if (match) revealEvent(p, match.id);
+        break;
+      }
+      case "batch-queue": {
+        if (form.dataset.id !== p.id) break;
+        const selected = new Set(data.getAll("chapters"));
+        if (!selected.size) {
+          $("#batch-feedback", form).textContent = t("请至少选择一章。");
+          break;
+        }
+        const eligible = S.unwrittenDrafts(p).filter((chapter) => selected.has(chapter.id));
+        if (!eligible.length) {
+          $("#batch-feedback", form).textContent = t("没有可以入队的未写章节。");
+          break;
+        }
+        if (addTasks(p, eligible)) {
+          dialog.close();
+          if (eligible.length < selected.size) notify("已入队。部分章节已写作或已在队列中。");
+        }
+        break;
+      }
       case "model":
         void updateModel(form, data, submitter?.value === "test");
         break;
@@ -1716,6 +1855,7 @@
           p.chapters.forEach(S.invalidate);
         }
         for (const field of settingFields) p[field] = value(field);
+        setDirtyForm();
         persist(p);
         editingSetup = false;
         render();
@@ -1725,6 +1865,7 @@
       }
       case "new-event": {
         if (!value("title")) return notify("请为事件填写标题。");
+        if (!confirmDiscardEdits()) break;
         const event = { id: uid(), title: value("title"), day: Number(value("day")), phase: value("phase"),
           type: "铺垫", track: value("track"), cause: "", summary: value("summary"), bibleRefs: [] };
         const error = S.insertEvent(p, event, eventOpening);
@@ -1751,6 +1892,7 @@
         const picked = new Set(data.getAll("event"));
         const accepted = draft.suggested.filter((item) => picked.has(item.id)).sort((a, b) => a.day - b.day);
         if (!accepted.length) return notify("请至少选择一个新条目。");
+        if (!confirmDiscardEdits()) break;
         const added = [];
         for (const item of accepted) {
           item.track = value("track-" + item.id) === "候选" ? "候选" : "主线";
@@ -1788,6 +1930,7 @@
           Object.assign(event, updated);
           S.invalidateEvents(p, [event.id, ...p.graph.edges.filter((edge) => edge.kind === "cause" && edge.from === event.id).map((edge) => edge.to)]);
         }
+        setDirtyForm();
         if (timelinePhase !== "all") timelinePhase = newPhase;
         editingEvent = "";
         persist(p);
@@ -1799,6 +1942,7 @@
         const [from, to, kind] = [value("from"), value("to"), value("kind")];
         const error = S.connectionError(p, from, to, kind);
         if (error) return notify(graphError(error));
+        if (!confirmDiscardEdits()) break;
         p.graph.edges.push(S.makeEdge(from, to, kind));
         if (kind === "cause") S.invalidateEvents(p, [to]);
         S.sync(p);
@@ -1835,7 +1979,7 @@
         if (kind === "rule") p.chapters.forEach(S.invalidate);
         bibleSelected = item.id;
         bibleEditing = false;
-        bibleDirty = false;
+        setDirtyForm();
         bibleQuery = "";
         persist(p);
         render();
@@ -1865,6 +2009,7 @@
       }
       case "phases": {
         if (p.phases.some((phase) => !value("phase-" + phase.id))) return notify("阶段名称不能为空。");
+        if (!confirmDiscardEdits()) break;
         for (const phase of p.phases) phase.title = value("phase-" + phase.id);
         if (value("phase-new")) p.phases.push({ id: uid(), title: value("phase-new") });
         dialog.close();
@@ -1875,6 +2020,7 @@
       }
       case "new-chapter": {
         if (!value("title")) return notify("请填写章节标题。");
+        if (!confirmDiscardEdits()) break;
         const chapter = { id: uid(), title: value("title"), beat: value("beat"), eventIds: [], body: "", reviewed: false, revision: 0 };
         p.chapters.push(chapter);
         selectedChapter = chapter.id;
@@ -1897,6 +2043,7 @@
         const after = value("after");
         const index = after ? p.chapters.findIndex((chapter) => chapter.id === after) : p.chapters.length - 1;
         if (after && index === -1) return notify("找不到插入位置。");
+        if (!confirmDiscardEdits()) break;
         p.chapters.splice(index + 1, 0, ...plan.chapters);
         p.chapters.slice(index + 1 + plan.chapters.length, index + 2 + plan.chapters.length).forEach(S.invalidate);
         selectedChapter = plan.chapters[0].id;
@@ -1919,6 +2066,7 @@
         state.settings.words = Number(value("words"));
         state.settings.tone = value("tone");
         state.settings.motion = data.has("motion");
+        setDirtyForm();
         setMotion();
         persist();
         notify("工作台设置已保存。");
@@ -1927,8 +2075,15 @@
     }
   }
 
+  const editorReplacingActions = new Set([
+    "bible-kind", "bible-select", "new-bible", "cancel-bible", "cancel-setup", "timeline-mode", "graph-kind",
+    "filter-phase", "filter-track", "select-event", "cancel-event-edit", "open-reference-chapter",
+    "confirm-branch", "remove-graph-edge", "split-chapters", "apply-chapters", "select-chapter", "chapter-up", "chapter-down", "edit-chapter",
+  ]);
+
   function handleAction(key, id) {
     const p = project();
+    if (editorReplacingActions.has(key) && !confirmDiscardEdits()) return;
     switch (key) {
       case "home":
         navigate("home");
@@ -1950,7 +2105,7 @@
       }
       case "open-bible": {
         const item = S.entry(p, id);
-        if (!item || !discardBibleEdits()) break;
+        if (!item || !confirmDiscardEdits()) break;
         bibleKind = item.kind;
         bibleSelected = id;
         bibleQuery = "";
@@ -1963,7 +2118,6 @@
       case "new-bible":
       case "edit-bible":
       case "cancel-bible": {
-        if (!discardBibleEdits()) break;
         if (key === "bible-kind" && Object.hasOwn(S.categories, id)) {
           bibleKind = id;
           bibleSelected = "";
@@ -2057,23 +2211,10 @@
         render();
         $("[data-action='edit-event']", view)?.focus({ preventScroll: true });
         break;
-      case "open-cause": {
-        const cause = getEvent(p, id);
-        if (!cause) break;
-        timelinePhase = "all";
-        timelineTrack = "all";
-        selectedEvent = canvasFocus = id;
-        editingEvent = "";
-        render();
-        $('.event-row[aria-current="true"]', view)?.focus();
-        break;
-      }
+      case "open-cause":
       case "open-event":
-        if (!discardBibleEdits()) break;
-        selectedEvent = canvasFocus = id;
-        timelinePhase = "all";
-        timelineTrack = "all";
-        navigate("timeline");
+      case "reveal-event":
+        revealEvent(p, id);
         break;
       case "open-reference-chapter":
         selectedChapter = id;
@@ -2140,8 +2281,12 @@
       case "batch-draft": {
         const form = $('[data-form="chapter"]', view);
         const chapter = activeChapter(p);
-        if (form && chapter && !applyChapterPlan(p, chapter, form)) break;
-        addTasks(p, p.chapters.filter((entry) => !entry.body.trim()));
+        if (dirtyForm && form && chapter) {
+          if (!applyChapterPlan(p, chapter, form)) break;
+          persist(p);
+          render();
+        }
+        offerBatch(p);
         break;
       }
       case "select-chapter":
@@ -2174,15 +2319,35 @@
       case "enqueue": {
         const chapter = getChapter(p, id);
         const form = $('[data-form="chapter"]', view);
-        if (!chapter || (form && !applyChapterPlan(p, chapter, form))) break;
+        if (!chapter) break;
+        if (dirtyForm && form) {
+          if (!applyChapterPlan(p, chapter, form)) break;
+          persist(p);
+          render();
+        }
         addTasks(p, [chapter]);
+        break;
+      }
+      case "toggle-queue":
+        p.queuePaused = !p.queuePaused;
+        persist(p);
+        render();
+        if (!p.queuePaused) void runQueue();
+        break;
+      case "cancel-waiting": {
+        const count = p.queue.filter((job) => job.status === "queued").length;
+        if (!count || !globalThis.confirm(local(`取消 ${formatCount(count)} 个待生成任务？`, `Cancel ${formatCount(count)} waiting jobs?`))) break;
+        S.cancelWaitingDrafts(p);
+        persist(p);
+        render();
+        notify("已取消待生成任务。");
         break;
       }
       case "stop-job": {
         const task = p.queue.find((entry) => entry.id === id);
         if (!task || !["queued", "running"].includes(task.status)) break;
-        if (scheduledTask?.id === id) {
-          if (!localDraft(p)) {
+        if (scheduledTask?.id === id && scheduledTask.projectId === p.id) {
+          if (scheduledTask.remote) {
             void native.invoke("cancel_manuscript", { requestId: scheduledTask.requestId }).catch(() => {});
           }
           scheduledTask = null;
@@ -2306,7 +2471,11 @@
         status.textContent = displayError(error);
         return;
       }
-      native.onSave(flushWorkspace);
+      native.onSave(async () => {
+        if (!confirmDiscardEdits()) return false;
+        await flushWorkspace();
+        return true;
+      });
       generate.disabled = false;
     }
     state.projects.forEach(S.normalize);
@@ -2331,10 +2500,12 @@
       submitForm(event.target, event.submitter);
     });
     workflow.addEventListener("change", (event) => {
-      if (event.target.id === "workflow-tools" && event.target.value) navigate(event.target.value);
+      if (event.target.id === "workflow-tools" && event.target.value && !navigate(event.target.value)) {
+        event.target.value = utilityViews.some(([id]) => id === route) ? route : "";
+      }
     });
     $("#interface-language").addEventListener("change", (event) => {
-      if (!discardBibleEdits()) { event.target.value = interfaceLanguage(); return; }
+      if (!confirmDiscardEdits()) { event.target.value = interfaceLanguage(); return; }
       state.settings.locale = event.target.value;
       bibleEditing = false;
       localizeShell();
@@ -2349,9 +2520,14 @@
         const matches = orderedEvents(p).filter((item) => item.phase === event.target.value);
         const item = matches.find((item) => item.track === "主线") ?? matches[0];
         if (!item) return notify("待添加事件");
+        if (!confirmDiscardEdits()) { event.target.value = ""; return; }
         selectedEvent = canvasFocus = item.id;
         editingEvent = "";
         render();
+      }
+      if (event.target.id === "chapter-filter") {
+        chapterFilter = event.target.value;
+        updateChapterRows();
       }
       if (event.target.name === "project-language") {
         const p = project();
@@ -2368,9 +2544,34 @@
         $("#bible-list", view).innerHTML = bibleList(project().bible.entries.filter(bibleMatch));
       }
     });
+    dialog.addEventListener("change", (event) => {
+      const form = event.target.closest('form[data-form="batch-queue"]');
+      if (!form) return;
+      const boxes = [...form.querySelectorAll('input[name="chapters"]')];
+      const selectAll = $("#batch-all", form);
+      if (event.target === selectAll) {
+        for (const box of boxes) box.checked = selectAll.checked;
+      }
+      const count = boxes.filter((box) => box.checked).length;
+      selectAll.checked = count === boxes.length;
+      selectAll.indeterminate = count > 0 && count < boxes.length;
+      $("#batch-count", form).textContent = selectedBatchText(count);
+      $("#batch-feedback", form).textContent = "";
+    });
     view.addEventListener("input", (event) => {
-      if (event.target.closest('[data-form="bible-entry"]')) bibleDirty = true;
-      if (event.target.matches(".bible-search")) {
+      const edited = event.target.closest("form[data-form]")?.dataset.form;
+      if (["settings-world", "bible-entry", "event", "chapter", "preferences"].includes(edited)) setDirtyForm(edited);
+      if (event.target.id === "event-search") {
+        eventQuery = event.target.value;
+        const results = $("#event-results", view);
+        results.hidden = !eventQuery.trim();
+        results.innerHTML = results.hidden ? "" : timelineHits(project());
+      }
+      if (event.target.id === "chapter-search") {
+        chapterQuery = event.target.value;
+        updateChapterRows();
+      }
+      if (event.target.matches(".bible-catalog .bible-search")) {
         bibleQuery = event.target.value;
         $("#bible-list", view).innerHTML = bibleList(project().bible.entries.filter(bibleMatch));
       }

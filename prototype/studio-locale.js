@@ -49,6 +49,17 @@ API 密钥格式无效。|The API key format is invalid.
 设定库|Story Bible
 设定类型|Entry Category
 搜索设定|Search Entries
+搜索事件|Search Events
+事件搜索结果|Event Search Results
+按事件标题、描述或阶段查找|Search by event title, description, or phase
+没有符合搜索条件的事件。|No events match the search.
+可输入更多关键字缩小范围。|Enter more terms to narrow the search.
+搜索章节|Search Chapters
+按章号、标题或章纲查找|Search by chapter number, title, or beat
+章节状态|Chapter Status
+没有符合筛选条件的章节。|No chapters match these filters.
+有未保存的编辑|Unsaved Changes
+有未保存的编辑。要放弃并继续吗？|Discard unsaved changes and continue?
 设定详情|Entry Details
 整书时间线|Story Timeline
 时间线事件|Timeline Events
@@ -231,6 +242,12 @@ AI 没有返回新的有效事件。|The model returned no new valid events.
 拆章中…|Planning Chapters…
 自动拆章|Suggest Chapters
 生成未写章节|Draft Unwritten Chapters
+选择要生成的章节|Choose Chapters to Draft
+全选|Select All
+加入生成队列|Add to Draft Queue
+请至少选择一章。|Select at least one chapter.
+没有可以入队的未写章节。|No unwritten chapters are ready to queue.
+已入队。部分章节已写作或已在队列中。|Selected chapters queued. Chapters with drafts or active jobs were skipped.
 新增章节|Add Chapter
 章纲|Chapter Beat
 规划多章|Plan Multiple Chapters
@@ -264,6 +281,13 @@ AI 没有返回新的有效事件。|The model returned no new valid events.
 返回章节编排|Back to Chapter Outline
 生成任务状态|Generation Status
 章节生成队列|Chapter Queue
+暂停队列|Pause Queue
+继续队列|Resume Queue
+队列已暂停|Queue Paused
+当前任务会完成，后续任务等待继续。|The current job will finish. Waiting jobs will start when you resume.
+等待中的任务会在继续队列后生成。|Waiting jobs will start when you resume the queue.
+取消待生成任务|Cancel Waiting Jobs
+已取消待生成任务。|Waiting jobs canceled.
 离线模板|Offline Template
 本地模拟|Local Demo
 查看生成稿|View Generated Draft

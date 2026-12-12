@@ -70,7 +70,13 @@ if (native) {
     event.preventDefault()
     if (closing) return
     closing = true
-    void flush().then(() => window.destroy()).catch(failures)
+    void flush().then((result) => {
+      if (result === false) {
+        closing = false
+        return
+      }
+      return window.destroy()
+    }).catch(failures)
   })
 }
 

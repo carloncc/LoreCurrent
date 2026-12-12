@@ -190,3 +190,33 @@ test('linked faction changes invalidate a chapter that references a scene throug
   assert.equal(project.chapters[0].stale, true)
   assert.equal(project.chapters[1].reviewed, true)
 })
+
+test('batch drafting offers only ready unwritten chapters in reading order', () => {
+  const { project } = riverNovel()
+  project.chapters.push(
+    { id: 'beat-only', eventIds: [], beat: 'Meet the ferrymaster', body: '' },
+    { id: 'off-route', eventIds: ['desertion'], body: '' },
+    { id: 'already-queued', eventIds: ['crossing'], body: '' },
+    { id: 'last', eventIds: ['trial'], body: '  ' },
+  )
+  project.queue = [{ chapterId: 'already-queued', status: 'queued' }]
+  assert.deepEqual(story.unwrittenDrafts(project).map(({ id }) => id), ['beat-only', 'last'])
+})
+
+test('paused projects keep their waiting jobs while other projects can keep drafting', () => {
+  const paused = { id: 'first', queuePaused: true, queue: [{ id: 'x', status: 'running' }, { id: 'y', status: 'queued' }] }
+  const ready = { id: 'second', queue: [{ id: 'z', status: 'queued' }] }
+  assert.equal(story.nextDraft([paused, ready]).job.id, 'z')
+  assert.equal(story.nextDraft([paused]), null)
+  paused.queuePaused = false
+  assert.equal(story.nextDraft([paused, ready]).job.id, 'y')
+  assert.equal(story.cancelWaitingDrafts(paused), 1)
+  assert.deepEqual(paused.queue.map(({ status }) => status), ['running', 'stopped'])
+})
+
+test('search matches mixed-width chapter numbers and terms across title and outline', () => {
+  const terms = story.searchTerms('０３ Mira　渡口')
+  assert.equal(story.matchesSearch(terms, '03', 'MIRA crosses at dusk', '守住渡口'), true)
+  assert.equal(story.matchesSearch(terms, '04', 'Mira crosses at dusk', '守住渡口'), false)
+  assert.deepEqual(story.searchTerms('    '), [])
+})
