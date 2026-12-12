@@ -1,5 +1,7 @@
 (() => {
   const ROOT = "@story";
+  const MAX_REFERENCE_PINS = 6;
+  const MAX_PASSAGE = 6000;
   const categories = {
     character: ["人物", "Characters", { aliases: "别名|Aliases", identity: "身份|Identity", motivation: "动机|Motivation", rank: "等级|Rank", abilities: "能力|Abilities", faction: "所属势力|Faction", relationships: "人物关系|Relationships", firstAppearance: "首次登场|First appearance" }],
     location: ["地点", "Locations", { region: "区域|Region", atmosphere: "氛围|Atmosphere", terrain: "地形|Terrain", restrictions: "地点规则|Local rules", faction: "控制势力|Controlling faction", access: "进入方式|Access", resources: "资源|Resources" }],
@@ -346,6 +348,64 @@
     chapter.body = value;
     invalidate(chapter);
     revalidateEvidence(p, chapter, prior);
+    for (const target of p.chapters) {
+      const pin = target.referencePins?.find((reference) => reference.chapterId === chapter.id);
+      if (pin && (!pin.excerpt || editorText(prior.body).includes(pin.excerpt) !== editorText(value).includes(pin.excerpt))) {
+        invalidate(target);
+      }
+    }
+  }
+
+  const editorText = (text) => text.replace(/\r\n?/g, "\n");
+
+  function chapterSources(p, chapter) {
+    const index = p.chapters.indexOf(chapter);
+    const active = new Set(p.events.filter((item) => item.track === "主线").map((item) => item.id));
+    const onRoute = (source) => source.eventIds.every((key) => active.has(key));
+    const recent = p.chapters.slice(Math.max(0, index - 8), index).flatMap((source, offset) => {
+      if (!onRoute(source)) return [];
+      return [{ title: source.title, number: Math.max(0, index - 8) + offset + 1,
+        ending: source.body.slice(source === p.chapters[index - 1] ? -3500 : -520) }];
+    });
+    const options = p.chapters.slice(0, index).filter((source) => onRoute(source) && /\S/.test(source.body));
+    const available = new Set(options);
+    const numbered = new Map(p.chapters.map((source, at) => [source.id, { source, number: at + 1 }]));
+    const pins = (chapter.referencePins ?? []).map((reference) => {
+      const info = numbered.get(reference.chapterId);
+      const result = { chapterId: reference.chapterId, title: info?.source.title, number: info?.number };
+      if (!info || !available.has(info.source)) return { ...result, status: "unavailable" };
+      const body = editorText(info.source.body);
+      const excerpt = reference.excerpt || body;
+      if (excerpt.length > MAX_PASSAGE) return { ...result, status: "oversize" };
+      if (reference.excerpt && !body.includes(reference.excerpt)) return { ...result, status: "changed" };
+      return { ...result, excerpt, status: "ready" };
+    });
+    return { recent, options, pins };
+  }
+
+  function rawOffset(text, editorOffset) {
+    let raw = 0;
+    for (let index = 0; index < editorOffset; index++, raw++) {
+      if (text[raw] === "\r" && text[raw + 1] === "\n") raw++;
+    }
+    return raw;
+  }
+
+  function capturePassage(chapter, editor, start, end) {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= end || end > editor.length ||
+        end - start > MAX_PASSAGE || editorText(chapter.body) !== editor) return null;
+    const from = rawOffset(chapter.body, start);
+    const to = rawOffset(chapter.body, end);
+    const text = chapter.body.slice(from, to);
+    return text.trim() ? { from, to, start, text, revision: chapter.revision } : null;
+  }
+
+  function applyPassage(chapter, selection, replacement) {
+    if (!replacement.trim() || chapter.revision !== selection.revision ||
+        chapter.body.slice(selection.from, selection.to) !== selection.text) return null;
+    const leading = selection.text.match(/^\s*/)[0];
+    const trailing = selection.text.match(/\s*$/)[0];
+    return chapter.body.slice(0, selection.from) + leading + replacement.trim() + trailing + chapter.body.slice(selection.to);
   }
 
   function saveReview(p, chapter, items, changes, date, source) {
@@ -513,7 +573,17 @@
     const chapters = indexed(p.chapters, 20_000, (chapter) => isText(chapter.title) && isText(chapter.body) && optionalText(chapter.beat) &&
       (chapter.reviewReport === undefined || (isRecord(chapter.reviewReport) && Array.isArray(chapter.reviewReport.items) &&
         chapter.reviewReport.items.length <= 12 && chapter.reviewReport.items.every((item) => isRecord(item) && isText(item.label)))));
-    for (const chapter of chapters.values()) checkRefs(chapter.eventIds, events);
+    for (const chapter of chapters.values()) {
+      checkRefs(chapter.eventIds, events);
+      if (chapter.referencePins === undefined) continue;
+      if (!Array.isArray(chapter.referencePins) || chapter.referencePins.length > MAX_REFERENCE_PINS) badArchive();
+      const references = new Set();
+      for (const reference of chapter.referencePins) {
+        if (!isRecord(reference) || !optionalText(reference.excerpt) || (reference.excerpt?.length ?? 0) > MAX_PASSAGE) badArchive();
+        if (!chapters.has(reference.chapterId) || reference.chapterId === chapter.id || references.has(reference.chapterId)) brokenRefs();
+        references.add(reference.chapterId);
+      }
+    }
     if (p.graph !== undefined) checkArchiveGraph(p.graph, events);
     if (p.bible !== undefined) {
       if (!isRecord(p.bible)) badArchive();
@@ -552,5 +622,5 @@
     return normalize(p);
   }
 
-  Object.assign(globalThis, { loreStory: { ROOT, categories, linkKinds, compare, ordered, entry, makeEdge, makeEntry, normalize, mainPath, sync, connectionError, routePreview, affectedByRoute, phaseWindow, insertEvent, invalidate, invalidateEvents, associations, invalidateEntry, scenesAt, stateAt, contextAt, proposalsFromReview, proposalError, accept, materialize, chapterReadiness, milestoneChapters, readArchive, hasEvidence, revalidateEvidence, replaceBody, saveReview, currentReview, draftableChapters, unwrittenDrafts, nextDraft, cancelWaitingDrafts, searchTerms, matchesSearch } });
+  Object.assign(globalThis, { loreStory: { ROOT, MAX_REFERENCE_PINS, MAX_PASSAGE, categories, linkKinds, compare, ordered, entry, makeEdge, makeEntry, normalize, mainPath, sync, connectionError, routePreview, affectedByRoute, phaseWindow, insertEvent, invalidate, invalidateEvents, associations, invalidateEntry, scenesAt, stateAt, contextAt, proposalsFromReview, proposalError, accept, materialize, chapterReadiness, milestoneChapters, readArchive, hasEvidence, revalidateEvidence, replaceBody, saveReview, currentReview, draftableChapters, unwrittenDrafts, nextDraft, cancelWaitingDrafts, searchTerms, matchesSearch, chapterSources, capturePassage, applyPassage } });
 })();

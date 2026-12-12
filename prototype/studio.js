@@ -143,6 +143,7 @@
   let canvasFocus = "";
   let phaseOffer = null;
   let phaseBusy = false;
+  let passageOffer = null;
   const viewports = new Map();
 
   const start = $("#start");
@@ -349,6 +350,10 @@
     const screens = { library, overview, setup, bible, timeline, chapters, queue, editor, versions, settings };
     view.innerHTML = localizeView(screens[route](p));
     if (route === "timeline" && $("#story-canvas", view)) mountStoryCanvas(p);
+    if (route === "editor") {
+      const box = $("#chapter-body", view);
+      if (box) box.value = getChapter(p, box.dataset.chapter)?.body ?? "";
+    }
     for (const { selector, left, top, filter } of scrollPositions) {
       const region = $(selector, view);
       if (region && region.dataset.filter === filter && (left || top)) region.scrollTo(left, top);
@@ -931,7 +936,9 @@
             <div class="card-title"><h3>引用时间线事件</h3></div>
             <div class="event-checks">${main.map((event) => `<label><input name="events" value="${html(event.id)}" type="checkbox"${chapter.eventIds.includes(event.id) ? " checked" : ""}><span>${dayText(event.day)}　${html(event.title)}${event.track !== "主线" ? chip(t("含非主线事件"), "candidate") : ""}</span></label>`).join("")}</div>
           </section>
-          <div class="card-actions chapter-actions">${action("enqueue", "生成初稿", { id: chapter.id })}${submit("保存编排")}</div>
+          <div class="card-actions chapter-actions">
+            ${action("chapter-sources", "本章参考资料", { id: chapter.id })}
+            ${action("enqueue", "生成初稿", { id: chapter.id })}${submit("保存编排")}</div>
         </form>` : '<section class="card"><p class="empty">添加章节后，可以将时间线事件编排成读者阅读顺序。</p></section>'}
       </div>`;
   }
@@ -979,7 +986,11 @@
           </div>
           <div class="editor-foot">
             <span class="hint"><span id="chapter-count">${formatCount(letterCount(chapter.body))}</span> ${local(p.language === "en" ? "词 · 本地保存" : "字符 · 本地保存", p.language === "en" ? "words · Saved Locally" : "characters · Saved Locally")}</span>
-            ${action("snapshot", "保存版本", { id: chapter.id, style: "compact" })}
+            <div class="toolbar">
+              ${action("chapter-sources", "本章参考资料", { id: chapter.id, style: "compact" })}
+              ${action("edit-passage", "改写选区", { id: chapter.id, style: "compact", disabled: !chapter.body.trim() })}
+              ${action("snapshot", "保存版本", { id: chapter.id, style: "compact" })}
+            </div>
           </div>
         </section>
         ${reviewPanel(p, chapter)}
@@ -1243,13 +1254,11 @@
   const localDraft = (p) => !native || p.demo || (p.offline && !modelConfigured);
   const writableChapter = (p, chapter) => S.chapterReadiness(p, chapter) === "ready";
 
-  function chapterContext(p, chapter, includeBody = false) {
+  function chapterContext(p, chapter, includeBody = false, sources = S.chapterSources(p, chapter)) {
     const index = p.chapters.indexOf(chapter);
     const pickEvents = (entry) => (entry?.eventIds ?? []).map((id) => getEvent(p, id)).filter(Boolean);
-    const previous = p.chapters.slice(Math.max(0, index - 8), index).map((entry) => ({
-      title: entry.title,
-      ending: entry.body.slice(entry === p.chapters[index - 1] ? -3500 : -520),
-    }));
+    const previous = sources.recent.map(({ title, ending }) => ({ title, ending }));
+    const pinnedReferences = sources.pins.filter((pin) => pin.status === "ready").map(({ number, title, excerpt }) => ({ number, title, excerpt }));
     const events = pickEvents(chapter);
     const continuity = events.length ? null : p.chapters.slice(0, index).flatMap(pickEvents).findLast((event) => event.track === "主线");
     const continuityCanon = events.length ? [] : continuity
@@ -1261,8 +1270,149 @@
       language: p.language, words: chapterWords(p), tone: state.settings.tone, setupRevision: p.setupRevision,
       events: events.map((event) => ({ ...event, canon: S.contextAt(p, event.id, chapter.id) })), previous, continuityCanon,
       nextEvents: pickEvents(p.chapters[index + 1]).map((event) => event.summary),
+      ...(pinnedReferences.length ? { pinnedReferences } : {}),
       ...(includeBody ? { body: chapter.body, reviewLanguage: interfaceLanguage(), revision: chapter.revision } : {}),
     };
+  }
+
+  const referenceTitle = (number, title) => number ? `${t(`第 ${number} 章`)} · ${title}` : t("原章节");
+  const referenceProblem = {
+    unavailable: "这个来源已不在可用前文中。",
+    changed: "原文已修改，请重新固定片段。",
+    oversize: "正文太长，请固定其中一段。",
+  };
+
+  function referenceCanon(p, entries) {
+    return entries.map((item) => {
+      const facts = Object.keys(S.categories[item.kind][2]).map((key) => {
+        const names = (item.links[key] ?? []).map((id) => S.entry(p, id)?.name).filter(Boolean);
+        const details = [item.fields[key], ...names].filter(Boolean).join(" · ");
+        return details ? `<dt>${html(fieldName(item.kind, key))}</dt><dd>${html(details)}</dd>` : "";
+      }).join("");
+      return `<div class="reference-fact"><strong>${html(item.name)}</strong> <span class="hint">${html(categoryName(item.kind))}</span>
+        ${item.summary ? `<p>${html(item.summary)}</p>` : ""}${facts ? `<dl>${facts}</dl>` : ""}</div>`;
+    }).join("") || empty("没有关联设定。");
+  }
+
+  function showChapterSources(p, chapter) {
+    const sources = S.chapterSources(p, chapter);
+    const context = chapterContext(p, chapter, false, sources);
+    const before = sources.recent.filter((source) => source.ending.trim());
+    const numbers = new Map(p.chapters.map((source, index) => [source.id, index + 1]));
+    showDialog("本章参考资料", `<div class="stack draft-references">
+      <div><strong>${html(referenceTitle(context.chapter.number, chapter.title))}</strong>
+        <p class="hint">${t("固定的资料随章节保存，有效的片段会进入生成请求。")}</p></div>
+      <section class="reference-section">
+        <h3>${t("已固定的前文")}</h3>
+        ${sources.pins.map((pin) => `<div class="reference-pin">
+          <div>${pin.status === "ready" ? `<details><summary>${html(referenceTitle(pin.number, pin.title))}</summary><p class="reference-quote">${html(pin.excerpt)}</p></details>`
+            : `<strong>${html(referenceTitle(pin.number, pin.title))}</strong><p class="hint">${t(referenceProblem[pin.status])}</p>`}</div>
+          ${action("remove-source-pin", "移除固定", { id: pin.chapterId, style: "compact quiet" })}
+        </div>`).join("") || empty("还没有固定前文。")}
+        ${sources.options.length ? `<form data-form="source-pin" data-id="${html(chapter.id)}" class="stack source-form">
+          ${selectField("source", "选一章作为参考", option("", t("选择前文"), "") +
+            sources.options.map((source) => option(source.id, referenceTitle(numbers.get(source.id), source.title))).join(""))}
+          <label class="field" id="source-excerpt-field" hidden><span>${t("前文预览，可选中片段")}</span>
+            <textarea id="source-passage" rows="5" spellcheck="false" readonly></textarea></label>
+          <p class="hint">${t("可固定整章短文或选区。每章最多固定 6 个来源。")}</p>
+          <p class="status" id="source-feedback" role="status"></p>
+          <div class="toolbar"><button type="submit" id="source-pin-submit" class="tool primary" disabled>${t("固定到本章")}</button></div>
+        </form>` : ""}
+      </section>
+      <section class="reference-section">
+        <h3>${t("自动参考资料")}</h3>
+        <details><summary>${t("前文片段")} · ${formatCount(before.length)}</summary>
+          ${before.map((source) => `<div class="reference-fact"><strong>${html(referenceTitle(source.number, source.title))}</strong><p class="reference-quote">${html(source.ending)}</p></div>`).join("") || empty("暂无可用的前文片段。")}</details>
+        <details><summary>${t("事件发生时的设定")}</summary>
+          ${context.events.length ? context.events.map((event) => `<div class="reference-event"><strong>${dayText(event.day)} · ${html(event.title)}</strong>
+            ${event.summary ? `<p>${html(event.summary)}</p>` : ""}${referenceCanon(p, event.canon)}</div>`).join("") : referenceCanon(p, context.continuityCanon)}</details>
+        <details><summary>${t("作品信息与写作要求")}</summary>
+          ${[["作品简报", context.brief], ["时空与地点", context.setting], ["世界规则与代价", context.rules],
+            ["关键角色与关系", context.roles], ["章纲", context.chapter.beat], ["写作偏好", context.tone],
+            ["每章目标字数", countText(context.words, lengthUnit(p))], ["后续事件提示", context.nextEvents.filter(Boolean).join("\n")]]
+            .filter(([, value]) => Boolean(value)).map(([label, value]) => `<div class="reference-fact"><strong>${t(label)}</strong><p class="reference-quote">${html(value)}</p></div>`).join("")}
+        </details>
+      </section>
+    </div>`);
+    dialog.dataset.sourceChapter = chapter.id;
+  }
+
+  function pinChapterSource(p, chapter, form, id) {
+    const note = $("#source-feedback", form);
+    const source = S.chapterSources(p, chapter).options.find((item) => item.id === id);
+    if (!source) { note.textContent = t("请从本章之前选一个可用来源。"); return; }
+    const textarea = $("#source-passage", form);
+    const excerpt = textarea.value.slice(textarea.selectionStart, textarea.selectionEnd).trim();
+    const body = source.body.replace(/\r\n?/g, "\n");
+    if (excerpt && !body.includes(excerpt)) { note.textContent = t(referenceProblem.changed); return; }
+    if ((excerpt || body).length > S.MAX_PASSAGE) { note.textContent = t(referenceProblem.oversize); return; }
+    const pins = (chapter.referencePins ?? []).filter((item) => item.chapterId !== id);
+    if (pins.length >= S.MAX_REFERENCE_PINS) { note.textContent = t("已固定 6 个来源。请先移除一个。"); return; }
+    if (chapter.referencePins?.some((item) => item.chapterId === id && (item.excerpt ?? "") === excerpt)) {
+      showChapterSources(p, chapter);
+      return;
+    }
+    chapter.referencePins = [...pins, { chapterId: id, ...(excerpt ? { excerpt } : {}) }];
+    S.invalidate(chapter);
+    persist(p);
+    render();
+    showChapterSources(p, chapter);
+  }
+
+  function offerPassageEdit(p, chapter) {
+    const box = $("#chapter-body", view);
+    if (!box || box.dataset.chapter !== chapter.id) return;
+    const selection = S.capturePassage(chapter, box.value, box.selectionStart, box.selectionEnd);
+    if (!selection) return notify("请选中一段正文，最多 6000 个字符。");
+    passageOffer = { projectId: p.id, chapterId: chapter.id, selection };
+    showDialog("改写选区", `<form class="stack" data-form="revise-passage" data-id="${html(chapter.id)}">
+      <blockquote class="reference-quote passage-sample">${html(selection.text)}</blockquote>
+      <label class="field"><span>${t("改写要求")}</span><textarea name="direction" rows="3" maxlength="1200" required placeholder="${t("例如：让对话更克制，保留钥匙这条线索。")}"></textarea></label>
+      <p class="status" id="passage-feedback" role="status"></p>
+      <div class="toolbar">${submit("生成改写预览")}</div>
+    </form>`);
+  }
+
+  async function proposePassageEdit(p, chapter, direction, form) {
+    const offer = passageOffer;
+    if (!offer || offer.projectId !== p.id || offer.chapterId !== chapter.id) return;
+    const note = $("#passage-feedback", form);
+    if (!native || !modelConfigured) { note.textContent = t("请在模型设置中配置 AI 服务后再生成。"); return; }
+    if (S.applyPassage(chapter, offer.selection, offer.selection.text) === null) {
+      note.textContent = t("正文或参考资料已变动，请重新生成改写。");
+      return;
+    }
+    if (!direction) { note.textContent = t("请填写改写要求。"); return; }
+    const context = chapterContext(p, chapter);
+    const signature = JSON.stringify(context);
+    const { from, to, text } = offer.selection;
+    const button = $('button[type="submit"]', form);
+    button.disabled = true;
+    note.textContent = t("正在改写选区…");
+    try {
+      const replacement = await native.invoke("revise_passage", {
+        context: { ...context, surrounding: { before: chapter.body.slice(Math.max(0, from - 1400), from), after: chapter.body.slice(to, to + 1400) } },
+        selection: text.replace(/\r\n?/g, "\n"), direction,
+      });
+      if (passageOffer !== offer || project() !== p || !dialog.open || !form.isConnected) return;
+      if (S.applyPassage(chapter, offer.selection, replacement) === null || JSON.stringify(chapterContext(p, chapter)) !== signature) {
+        note.textContent = t("正文或参考资料已变动，请重新生成改写。");
+        return;
+      }
+      if (replacement.trim() === text.trim()) { note.textContent = t("模型返回的文字与原选区相同。"); return; }
+      Object.assign(offer, { replacement, signature });
+      showDialog("确认选区改写", `<div class="stack">
+        <div class="passage-comparison"><section><h3>${t("原选区")}</h3><p class="reference-quote">${html(text)}</p></section>
+          <section><h3>${t("建议改写")}</h3><p class="reference-quote">${html(replacement)}</p></section></div>
+        <p class="hint">${t("应用时只替换选中的文字，并保留改写前的版本。")}</p>
+        <p id="passage-result-feedback" class="status" role="status"></p>
+        <div class="toolbar">${action("apply-passage", "应用到选区", { style: "primary" })}</div>
+      </div>`);
+    } catch (error) {
+      if (form.isConnected && dialog.open) note.textContent = displayError(error);
+    } finally {
+      if (form.isConnected) button.disabled = false;
+    }
   }
 
   async function contextFingerprint(serialized) {
@@ -1497,6 +1647,7 @@
   }
 
   function showDialog(title, body) {
+    delete dialog.dataset.sourceChapter;
     $("#dialog-content").innerHTML = localizeView(`<div class="result-header"><h2 id="studio-dialog-title">${html(title.includes(" · ") ? title : t(title))}</h2><form method="dialog"><button class="result-close" type="submit">取消</button></form></div>${body}`);
     if (!dialog.open) dialog.showModal();
     $("input, textarea", dialog)?.focus();
@@ -1817,6 +1968,16 @@
     const data = new FormData(form);
     const value = (key) => String(data.get(key) ?? "").trim();
     switch (form.dataset.form) {
+      case "source-pin": {
+        const chapter = getChapter(p, form.dataset.id);
+        if (chapter && dialog.dataset.sourceChapter === chapter.id) pinChapterSource(p, chapter, form, value("source"));
+        break;
+      }
+      case "revise-passage": {
+        const chapter = getChapter(p, form.dataset.id);
+        if (chapter) void proposePassageEdit(p, chapter, value("direction"), form);
+        break;
+      }
       case "event-search": {
         const match = matchingEvents(p)[0];
         if (match) revealEvent(p, match.id);
@@ -2085,6 +2246,55 @@
     const p = project();
     if (editorReplacingActions.has(key) && !confirmDiscardEdits()) return;
     switch (key) {
+      case "chapter-sources": {
+        const chapter = getChapter(p, id);
+        if (!chapter) break;
+        if (dirtyForm) return notify("先保存编排，再查看本章参考资料。");
+        showChapterSources(p, chapter);
+        break;
+      }
+      case "remove-source-pin": {
+        const chapter = getChapter(p, dialog.dataset.sourceChapter);
+        if (!chapter?.referencePins?.some((item) => item.chapterId === id)) break;
+        chapter.referencePins = chapter.referencePins.filter((item) => item.chapterId !== id);
+        S.invalidate(chapter);
+        persist(p);
+        render();
+        showChapterSources(p, chapter);
+        break;
+      }
+      case "edit-passage": {
+        const chapter = getChapter(p, id);
+        if (chapter) offerPassageEdit(p, chapter);
+        break;
+      }
+      case "apply-passage": {
+        const offer = passageOffer;
+        const chapter = offer && getChapter(p, offer.chapterId);
+        if (!chapter || offer.projectId !== p.id || !offer.signature) break;
+        const body = S.applyPassage(chapter, offer.selection, offer.replacement);
+        if (body === null || JSON.stringify(chapterContext(p, chapter)) !== offer.signature) {
+          $("#passage-result-feedback", dialog).textContent = t("正文或参考资料已变动，请重新生成改写。");
+          break;
+        }
+        const scroll = $("#chapter-body", view)?.scrollTop ?? 0;
+        snapshot(p, chapter, "局部改写前");
+        S.replaceBody(p, chapter, body);
+        delete chapter.provisional;
+        snapshot(p, chapter, "局部改写");
+        passageOffer = null;
+        dialog.close();
+        persist(p);
+        render();
+        const box = $("#chapter-body", view);
+        if (box) {
+          box.focus({ preventScroll: true });
+          box.setSelectionRange(offer.selection.start, offer.selection.start);
+          box.scrollTop = scroll;
+        }
+        notify("选区已更新，已保存改写前版本。");
+        break;
+      }
       case "home":
         navigate("home");
         if (route === "home") idea.focus();
@@ -2545,6 +2755,17 @@
       }
     });
     dialog.addEventListener("change", (event) => {
+      const sourceForm = event.target.closest('form[data-form="source-pin"]');
+      if (sourceForm && event.target.name === "source") {
+        const p = project();
+        const chapter = getChapter(p, sourceForm.dataset.id);
+        const source = chapter && S.chapterSources(p, chapter).options.find((item) => item.id === event.target.value);
+        $("#source-excerpt-field", sourceForm).hidden = !source;
+        $("#source-passage", sourceForm).value = source?.body ?? "";
+        $("#source-pin-submit", sourceForm).disabled = !source;
+        $("#source-feedback", sourceForm).textContent = "";
+        return;
+      }
       const form = event.target.closest('form[data-form="batch-queue"]');
       if (!form) return;
       const boxes = [...form.querySelectorAll('input[name="chapters"]')];
@@ -2558,6 +2779,7 @@
       $("#batch-count", form).textContent = selectedBatchText(count);
       $("#batch-feedback", form).textContent = "";
     });
+    dialog.addEventListener("close", () => { passageOffer = null; });
     view.addEventListener("input", (event) => {
       const edited = event.target.closest("form[data-form]")?.dataset.form;
       if (["settings-world", "bible-entry", "event", "chapter", "preferences"].includes(edited)) setDirtyForm(edited);
@@ -2585,6 +2807,8 @@
       $("#chapter-count").textContent = formatCount(letterCount(chapter.body));
       const approve = $('[data-action="approve-draft"]', view);
       if (approve) approve.disabled = !chapter.body.trim() || !writableChapter(p, chapter);
+      const rewrite = $('[data-action="edit-passage"]', view);
+      if (rewrite) rewrite.disabled = !chapter.body.trim();
       const panel = $(".review-panel", view);
       if (panel && (hadReport || panel.querySelector(".chip.done, .canon-history button:not([disabled])"))) {
         panel.outerHTML = localizeView(reviewPanel(p, chapter));

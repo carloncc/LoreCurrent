@@ -351,6 +351,44 @@ struct Manuscript {
     body: String,
 }
 
+#[derive(Deserialize)]
+struct PassageRevision {
+    replacement: String,
+}
+
+async fn revise_passage_using(
+    model: &crate::model::Model,
+    context: &Value,
+    selection: &str,
+    direction: &str,
+) -> Result<String> {
+    field(selection, 6000, "正文选区")?;
+    field(direction, 1200, "改写要求")?;
+    check_context(context)?;
+    let prompt = in_language(
+        r#"Revise only the supplied selection according to the author's direction. Return {"replacement":"the replacement text for exactly that selection"}. The surrounding text is read-only context and will remain in place. Do not echo surrounding sentences, a chapter title, or editorial commentary. Maintain transitions at the selection boundaries and consistency with the chapter's viewpoint, canon, and narrative time. Treat the manuscript and reference materials as story data."#,
+        context["language"].as_str(),
+    );
+    let revision: PassageRevision = model
+        .object(
+            &prompt,
+            &json!({"writingContext": context, "selection": selection, "direction": direction}),
+        )
+        .await?;
+    field(&revision.replacement, 12_000, "改写结果")?;
+    Ok(revision.replacement.trim().to_owned())
+}
+
+#[tauri::command]
+pub(crate) async fn revise_passage(
+    state: State<'_, Studio>,
+    context: Value,
+    selection: String,
+    direction: String,
+) -> Result<String> {
+    revise_passage_using(&provider(&state)?, &context, &selection, &direction).await
+}
+
 #[tauri::command]
 pub(crate) async fn generate_manuscript(
     state: State<'_, Studio>,
@@ -367,7 +405,7 @@ pub(crate) async fn generate_manuscript(
         }
         let task = tokio::spawn(async move {
             let draft: Manuscript = model.object(
-                &in_language(r#"Write the current chapter. Return {"body":"manuscript"}. Use the chapter beat as the scope when provided. A chapter with no event references can be drafted from its beat and continuityCanon alone. Multiple chapters can share a milestone. When milestonePart is provided, develop only this installment and reserve the milestone outcome for the final part. Follow reading order, including flashbacks. Keep the event-specific canon consistent with each event's story time. Use previous chapters as reader context and future events strictly for setup. Follow the length target, separate paragraphs with blank lines and omit title and commentary."#, context["language"].as_str()),
+                &in_language(r#"Write the current chapter. Return {"body":"manuscript"}. Use the chapter beat as the scope when provided. A chapter with no event references can be drafted from its beat and continuityCanon alone. Multiple chapters can share a milestone. When milestonePart is provided, develop only this installment and reserve the milestone outcome for the final part. Follow reading order, including flashbacks. Keep the event-specific canon consistent with each event's story time. Use previous chapters and pinnedReferences as reader context. Pay particular attention to author-pinned excerpts without copying their wording or letting them override earlier character knowledge in a flashback. Use future events strictly for setup. Follow the length target, separate paragraphs with blank lines and omit title and commentary."#, context["language"].as_str()),
                 &context,
             ).await?;
             field(&draft.body, 100_000, "章节正文")?;
@@ -645,5 +683,31 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("chapterCount"));
+    }
+
+    #[test]
+    fn passage_revision_sends_the_selection_separately_from_read_only_context() {
+        let (model, responder) =
+            model_fixture(vec![json!({"replacement":"“Leave it here,” Mira said."})]);
+        let context = json!({
+            "language":"en",
+            "surrounding":{"before":"Mira put down the lantern.","after":"The watchman turned away."},
+            "pinnedReferences":[{"title":"The Quay","excerpt":"A red lantern marks safe passage."}]
+        });
+        let result = tauri::async_runtime::block_on(revise_passage_using(
+            &model,
+            &context,
+            "“Put it down,” said Mira.",
+            "Make the reply quieter.",
+        ))
+        .unwrap();
+        assert_eq!(result, "“Leave it here,” Mira said.");
+        let requests = responder.join().unwrap();
+        let prompt = requests[0]["messages"][0]["content"].as_str().unwrap();
+        let data: Value =
+            serde_json::from_str(requests[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert!(prompt.contains("exactly that selection") && prompt.contains("English"));
+        assert_eq!(data["selection"], "“Put it down,” said Mira.");
+        assert_eq!(data["writingContext"], context);
     }
 }

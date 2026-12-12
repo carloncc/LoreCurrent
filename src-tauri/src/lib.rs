@@ -493,6 +493,7 @@ pub fn run() {
             workbench::propose_chapters,
             workbench::expand_milestone,
             workbench::generate_manuscript,
+            workbench::revise_passage,
             workbench::cancel_manuscript,
             workbench::review_manuscript,
             workbench::export_workbench

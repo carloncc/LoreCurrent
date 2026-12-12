@@ -117,6 +117,7 @@ test('a JSON backup restores canon, canvas and drafts without restarting queued 
     { entryId: captain.id, eventId: 'trial', field: 'rank', before: 'Pilot', after: 'Captain', quote },
   ])
   assert.equal(story.accept(project, change, '2026-12-11'), '')
+  project.chapters[1].referencePins = [{ chapterId: 'flashback', excerpt: 'her oath.' }]
   const restored = story.readArchive(JSON.stringify(project), 'copied-project')
   assert.equal(restored.id, 'copied-project')
   assert.equal(restored.queue[0].status, 'stopped')
@@ -124,6 +125,7 @@ test('a JSON backup restores canon, canvas and drafts without restarting queued 
   assert.deepEqual(restored.graph, project.graph)
   assert.deepEqual(restored.versions, project.versions)
   assert.deepEqual(restored.bible.changes, project.bible.changes)
+  assert.deepEqual(restored.chapters[1].referencePins, project.chapters[1].referencePins)
   assert.equal(project.queue[0].status, 'running')
 
   const invalid = { ...project, graph: { ...project.graph, edges: [{ id: 'foreign', from: '@story', to: 'missing', kind: 'route' }] } }
@@ -219,4 +221,37 @@ test('search matches mixed-width chapter numbers and terms across title and outl
   assert.equal(story.matchesSearch(terms, '03', 'MIRA crosses at dusk', '守住渡口'), true)
   assert.equal(story.matchesSearch(terms, '04', 'Mira crosses at dusk', '守住渡口'), false)
   assert.deepEqual(story.searchTerms('    '), [])
+})
+
+test('an old passage can be pinned beyond the recent-eight chapter window', () => {
+  const { project } = riverNovel()
+  const chapters = Array.from({ length: 12 }, (_, index) => ({
+    id: `ref-${index}`, title: `Chapter ${index + 1}`, eventIds: ['oath'], body: index === 0
+      ? 'The bell had two clappers.\r\nMira remembered.' : 'Ordinary chapter.',
+  }))
+  project.chapters = chapters
+  const current = chapters[11]
+  current.referencePins = [{ chapterId: chapters[0].id, excerpt: 'two clappers.\nMira' }]
+  const refs = story.chapterSources(project, current)
+  assert.equal(refs.recent.length, 8)
+  assert.equal(refs.recent.some((source) => source.title === chapters[0].title), false)
+  assert.equal(refs.pins[0].excerpt, 'two clappers.\nMira')
+  assert.equal(refs.pins[0].status, 'ready')
+  chapters[0].body = 'Mira replaced the clapper.'
+  assert.equal(story.chapterSources(project, current).pins[0].status, 'changed')
+  chapters[0].eventIds = ['desertion']
+  assert.equal(story.chapterSources(project, current).pins[0].status, 'unavailable')
+})
+
+test('passage proposals preserve original offsets, line endings and other occurrences', () => {
+  const body = '岸边🙂\r\n白鹭。\r\n白鹭。\r\n远处'
+  const editor = body.replaceAll('\r\n', '\n')
+  const start = editor.lastIndexOf('白鹭。')
+  const chapter = { body, revision: 7 }
+  const selection = story.capturePassage(chapter, editor, start, start + '白鹭。'.length)
+  assert.equal(selection.text, '白鹭。')
+  assert.equal(story.applyPassage(chapter, selection, '黑鹭。'), '岸边🙂\r\n白鹭。\r\n黑鹭。\r\n远处')
+  assert.equal(story.applyPassage({ ...chapter, revision: 8 }, selection, '黑鹭。'), null)
+  assert.equal(story.capturePassage(chapter, editor + 'x', start, start + 3), null)
+  assert.equal(story.capturePassage(chapter, editor, 0, 0), null)
 })

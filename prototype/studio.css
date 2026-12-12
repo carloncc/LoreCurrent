@@ -623,3 +623,27 @@ body[data-studio] .top-button:hover { background: var(--wash); }
 .batch-choices input { accent-color: #197ada; }
 .batch-choices small { display: block; white-space: pre-wrap; color: #496580; margin-top: 3px; }
 .paused-queue-note { padding: 0 18px; }
+.editor-foot { flex-wrap: wrap; }
+.editor-foot .toolbar { margin-left: auto; }
+.reference-section { padding: 12px; border: 1px solid #d6e6f3; border-radius: 11px; background: #f8fbff; }
+.reference-section h3, .passage-comparison h3 { margin: 0 0 9px; color: #1f486b; }
+.reference-section details + details { margin-top: 8px; }
+.reference-section summary { cursor: pointer; }
+.reference-pin { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 7px; padding: 7px 0; border-bottom: 1px solid #e1edf6; }
+.reference-pin .hint { margin: 4px 0 0; }
+.source-form { margin-top: 12px; }
+.source-form textarea { min-height: 85px; }
+#source-excerpt-field[hidden] { display: none; }
+.source-form .status:empty, #passage-feedback:empty, #passage-result-feedback:empty { display: none; }
+.reference-fact, .reference-event { margin-top: 7px; padding: 9px; border: 1px solid #e2edf6; border-radius: 8px; background: #fff; overflow-wrap: anywhere; }
+.reference-event > .reference-fact { background: #f7fbff; }
+.reference-fact p { margin: 4px 0 0; }
+.reference-fact dl { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr); gap: 4px 9px; margin: 6px 0 0; }
+.reference-fact dt { color: #4e6e8a; }
+.reference-fact dd { margin: 0; white-space: pre-wrap; }
+.reference-quote { margin: 7px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.passage-sample { max-height: 185px; overflow: auto; padding: 10px; background: #f1f7fc; border-left: 3px solid #a5c6e4; border-radius: 7px; }
+.passage-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.passage-comparison section { padding: 12px; border: 1px solid #dbe8f4; background: #f7fbff; border-radius: 9px; }
+.passage-comparison section + section { border-color: #a9cdee; background: #edf7ff; }
+@media (max-width: 640px) { .passage-comparison { grid-template-columns: minmax(0, 1fr); } }

@@ -57,6 +57,49 @@ API 密钥格式无效。|The API key format is invalid.
 搜索章节|Search Chapters
 按章号、标题或章纲查找|Search by chapter number, title, or beat
 章节状态|Chapter Status
+本章参考资料|Chapter References
+先保存编排，再查看本章参考资料。|Save the outline before viewing its chapter references.
+固定的资料随章节保存，有效的片段会进入生成请求。|Pins are saved with this chapter. Available passages are sent with drafting requests.
+已固定的前文|Pinned Earlier Text
+还没有固定前文。|No earlier text pinned yet.
+这个来源已不在可用前文中。|This source is no longer available as earlier text.
+原文已修改，请重新固定片段。|The original text changed. Pin an updated passage.
+正文太长，请固定其中一段。|The chapter is too long to pin in full. Select a passage.
+移除固定|Unpin
+选一章作为参考|Earlier Chapter
+选择前文|Select an Earlier Chapter
+前文预览，可选中片段|Preview Earlier Text or Select a Passage
+可固定整章短文或选区。每章最多固定 6 个来源。|Pin a short chapter or a selected passage. Each chapter can have six sources.
+请从本章之前选一个可用来源。|Choose an available chapter before this one.
+已固定 6 个来源。请先移除一个。|Six sources are pinned already. Unpin one first.
+固定到本章|Pin to This Chapter
+自动参考资料|Automatic References
+前文片段|Earlier Passages
+暂无可用的前文片段。|No earlier passages are available.
+原章节|Original Chapter
+事件发生时的设定|Canon at Event Time
+没有关联设定。|No linked canon entries.
+作品信息与写作要求|Novel Details and Writing Instructions
+后续事件提示|Upcoming Events
+改写选区|Revise Selection
+请选中一段正文，最多 6000 个字符。|Select a passage of up to 6,000 characters.
+正文选区|Selected Text
+改写要求|Revision Direction
+改写结果|Revision Result
+请填写改写要求。|Enter a direction for the revision.
+例如：让对话更克制，保留钥匙这条线索。|For example, make the dialogue more restrained and keep the clue about the key.
+生成改写预览|Preview Revision
+正在改写选区…|Revising Selection…
+正文或参考资料已变动，请重新生成改写。|The manuscript or its references changed. Request a new revision.
+模型返回的文字与原选区相同。|The returned text matches your selection.
+确认选区改写|Review Selection Revision
+原选区|Original Selection
+建议改写|Suggested Revision
+应用时只替换选中的文字，并保留改写前的版本。|Applying the revision replaces the selection and preserves the previous version.
+应用到选区|Apply to Selection
+局部改写前|Before Passage Revision
+局部改写|Passage Revision
+选区已更新，已保存改写前版本。|Selection updated. The previous version was saved.
 没有符合筛选条件的章节。|No chapters match these filters.
 有未保存的编辑|Unsaved Changes
 有未保存的编辑。要放弃并继续吗？|Discard unsaved changes and continue?
